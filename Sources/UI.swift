@@ -518,6 +518,11 @@ struct Library: View {
             Text("API key").font(Studio.label)
             HStack {
               SecureField("sk-or-v1-…", text: $formatterKey)
+              Button("Paste") {
+                if let key = NSPasteboard.general.string(forType: .string) {
+                  formatterKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+              }
               Button("Save") {
                 if FormatterKeychain.save(formatterKey) {
                   formatterKey = ""
