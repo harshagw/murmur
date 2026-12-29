@@ -207,7 +207,10 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
         let saved =
           self.history?.add(text, app: self.origin?.localizedName ?? "Dictation", duration: seconds)
           == true
-        if warning == nil { _ = destination?.insert(text) }
+        if warning == nil {
+          let dispatched = destination?.insert(text) ?? false
+          print("Paste dispatched: \(dispatched)")
+        }
         self.revision += 1
         if !saved {
           self.rescue = text
