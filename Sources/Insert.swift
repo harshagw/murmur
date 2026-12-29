@@ -27,29 +27,15 @@ struct Destination {
         == true
   }
   func insert(_ text: String) -> Bool {
-    guard let latest = Self.current(), latest.app.processIdentifier == app.processIdentifier,
-      !latest.secure, let field, let current = latest.field, CFEqual(field, current)
+    guard !text.isEmpty, AXIsProcessTrusted(),
+      let latest = Self.current(), latest.app.processIdentifier == app.processIdentifier,
+      !latest.secure, !secure
     else { return false }
-    let role = Self.attribute(field, kAXRoleAttribute) as? String ?? ""
-    let editable = Self.attribute(field, "AXEditable") as? Bool
-    guard (Self.attribute(field, kAXEnabledAttribute) as? Bool) != false else { return false }
-    var writable = DarwinBoolean(false)
-    AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable)
-    var valueWritable = DarwinBoolean(false)
-    if !writable.boolValue {
-      AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &valueWritable)
-    }
-    guard
-      acceptsText(
-        role: role, editable: editable, selectionWritable: writable.boolValue,
-        valueWritable: valueWritable.boolValue, bundle: app.bundleIdentifier)
-    else { return false }
-    if writable.boolValue {
-      let status = AXUIElementSetAttributeValue(
-        field, kAXSelectedTextAttribute as CFString, text as CFString)
-      if status == .success { return true }
-      if status == .cannotComplete { return false }
-    }
+    // Some applications do not expose a focused accessibility element.
+    if let field, let current = latest.field, !CFEqual(field, current) { return false }
+    if let current = latest.field,
+      (Self.attribute(current, kAXEnabledAttribute) as? Bool) == false
+    { return false }
     return Clipboard.paste(text, into: app)
   }
 }
@@ -78,8 +64,9 @@ enum Clipboard {
       saved.append(clone)
     }
     guard board.changeCount == original, app.isActive, !IsSecureEventInputEnabled(),
-      let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
-      let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
+      let source = CGEventSource(stateID: .hidSystemState),
+      let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+      let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
     else { return false }
     let transient = NSPasteboardItem()
     transient.setString(value, forType: .string)
@@ -93,9 +80,9 @@ enum Clipboard {
     let token = board.changeCount
     down.flags = .maskCommand
     up.flags = .maskCommand
-    down.postToPid(app.processIdentifier)
-    up.postToPid(app.processIdentifier)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
       guard board.changeCount == token else { return }
       board.clearContents()
       if !saved.isEmpty { board.writeObjects(saved) }
