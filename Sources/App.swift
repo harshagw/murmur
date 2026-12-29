@@ -56,6 +56,18 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   var now: Double { ProcessInfo.processInfo.systemUptime }
   func applicationDidFinishLaunching(_ notification: Notification) {
     menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let mainMenu = NSMenu()
+    let editItem = NSMenuItem()
+    mainMenu.addItem(editItem)
+    let edit = NSMenu(title: "Edit")
+    for (title, action, key) in [
+      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")
+    ] {
+      edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+    }
+    editItem.submenu = edit
+    NSApp.mainMenu = mainMenu
     refreshMenu()
     permissions()
     if !ready || UserDefaults.standard.string(forKey: "seenBuild") != "4" { show() }
@@ -308,8 +320,8 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       w.center()
       window = w
     }
-    window?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
   }
   func windowWillClose(_ notification: Notification) {
     if ready { UserDefaults.standard.set("4", forKey: "seenBuild") }
