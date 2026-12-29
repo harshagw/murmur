@@ -1,0 +1,180 @@
+import Foundation
+import SQLite3
+
+// Timings come from the event, independent of the speed of the microphone or UI.
+struct Taps {
+  enum Action: Equatable { case hold, lock, finish, cancel }
+  enum State: Equatable {
+    case idle
+    case pressed(Double)
+    case tapped(Double)
+    case holding, lockedDown, locked, finishingDown
+  }
+  static let holdDelay = 0.18
+  static let doubleGap = 0.46
+  private(set) var state: State = .idle
+
+  mutating func reset() { state = .idle }
+  mutating func lock() { state = .locked }
+
+  mutating func held(since start: Double) -> Action? {
+    guard state == .pressed(start) else { return nil }
+    state = .holding
+    return .hold
+  }
+  mutating func fn(_ pressed: Bool, time: Double) -> Action? {
+    switch (state, pressed) {
+    case (.tapped(let up), true) where time >= up && time - up <= Self.doubleGap:
+      state = .lockedDown
+      return .lock
+    case (.idle, true), (.tapped, true):
+      state = .pressed(time)
+    case (.pressed(let down), false):
+      state = time - down <= 0.32 ? .tapped(time) : .idle
+    case (.holding, false), (.finishingDown, false):
+      reset()
+      return .finish
+    case (.lockedDown, false): state = .locked
+    case (.locked, true): state = .finishingDown
+    default: break
+    }
+    return nil
+  }
+  mutating func other(escape: Bool) -> Action? {
+    switch state {
+    case .pressed, .tapped: reset()
+    case .holding, .lockedDown, .locked, .finishingDown:
+      if escape {
+        reset()
+        return .cancel
+      }
+      if state == .finishingDown { state = .locked }
+    default: break
+    }
+    return nil
+  }
+}
+struct Transcript {
+  struct Word: Decodable {
+    let text: String
+    let join: Bool?
+  }
+  struct Event: Decodable {
+    let type: String
+    let words, open, tail: [Word]?
+  }
+  var final = ""
+  var draft = ""
+  private let decoder = JSONDecoder()
+  private func append(_ words: [Word]?, to text: inout String) {
+    for word in words ?? [] {
+      if !text.isEmpty && word.join != true { text += " " }
+      text += word.text
+    }
+  }
+  mutating func accept(_ data: Data) throws {
+    for e in try decoder.decode([Event].self, from: data) {
+      switch e.type {
+      case "replace", "commit":
+        if e.type == "replace" { final = "" }
+        append(e.words, to: &final)
+        draft = ""
+      case "partial":
+        draft = ""
+        append(e.open, to: &draft)
+        append(e.tail, to: &draft)
+      default: break
+      }
+    }
+  }
+  var preview: String {
+    String((String(final.suffix(120)) + " " + draft).suffix(120)).trimmingCharacters(
+      in: .whitespaces)
+  }
+}
+
+struct Record: Identifiable {
+  let id: Int64
+  let date: Date
+  let app, text: String
+  let duration: Int
+}
+
+final class History {
+  private var db: OpaquePointer?
+  private let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+  init(_ root: URL) throws {
+    try FileManager.default.createDirectory(
+      at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    guard sqlite3_open(root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK,
+      sqlite3_exec(
+        db,
+        """
+        PRAGMA secure_delete=ON;
+        PRAGMA cache_size=-512;
+        CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, stamp REAL, app TEXT, body TEXT, seconds INTEGER);
+        """, nil, nil, nil) == SQLITE_OK
+    else { throw CocoaError(.fileWriteUnknown) }
+  }
+  deinit { sqlite3_close(db) }
+  func add(_ body: String, app: String, duration: Int) -> Bool {
+    var s: OpaquePointer?
+    guard sqlite3_prepare_v2(db, "INSERT INTO notes VALUES(NULL,?,?,?,?)", -1, &s, nil) == SQLITE_OK
+    else { return false }
+    defer { sqlite3_finalize(s) }
+    sqlite3_bind_double(s, 1, Date().timeIntervalSince1970)
+    sqlite3_bind_text(s, 2, app, -1, copy)
+    sqlite3_bind_text(s, 3, body, -1, copy)
+    sqlite3_bind_int64(s, 4, Int64(duration))
+    return sqlite3_step(s) == SQLITE_DONE
+  }
+  func page(_ query: String, before: Int64 = .max) -> [Record] {
+    var s: OpaquePointer?
+    let sql =
+      "SELECT * FROM notes WHERE id < ? AND (? = '' OR instr(lower(body),lower(?)) OR instr(lower(app),lower(?))) ORDER BY id DESC LIMIT 40"
+    guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK else { return [] }
+    defer { sqlite3_finalize(s) }
+    sqlite3_bind_int64(s, 1, before)
+    for i: Int32 in 2...4 { sqlite3_bind_text(s, i, query, -1, copy) }
+    var rows: [Record] = []
+    while sqlite3_step(s) == SQLITE_ROW {
+      rows.append(
+        Record(
+          id: sqlite3_column_int64(s, 0),
+          date: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)),
+          app: String(cString: sqlite3_column_text(s, 2)),
+          text: String(cString: sqlite3_column_text(s, 3)),
+          duration: Int(sqlite3_column_int64(s, 4))))
+    }
+    return rows
+  }
+  func delete(_ id: Int64?) -> Bool {
+    sqlite3_exec(db, "DELETE FROM notes" + (id.map { " WHERE id = \($0)" } ?? ""), nil, nil, nil)
+      == SQLITE_OK
+  }
+}
+
+// A browser page or an editor window alone is not proof that the caret is in a text field.
+func acceptsText(
+  role: String, editable: Bool?, selectionWritable: Bool, valueWritable: Bool, bundle: String?
+) -> Bool {
+  if editable == true || selectionWritable { return true }
+  if role == "AXTextArea", ["com.apple.Terminal", "com.googlecode.iterm2"].contains(bundle ?? "") {
+    return true
+  }
+  guard editable != false else { return false }
+  return valueWritable
+    && ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"].contains(role)
+}
+
+extension History {
+  func totals() -> (seconds: Int, count: Int) {
+    var s: OpaquePointer?
+    guard
+      sqlite3_prepare_v2(db, "SELECT sum(seconds),count(*) FROM notes", -1, &s, nil) == SQLITE_OK
+    else { return (0, 0) }
+    defer { sqlite3_finalize(s) }
+    guard sqlite3_step(s) == SQLITE_ROW else { return (0, 0) }
+    return (Int(sqlite3_column_int64(s, 0)), Int(sqlite3_column_int64(s, 1)))
+  }
+}

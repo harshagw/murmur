@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>Murmur</string>
+	<key>CFBundleIconFile</key>
+	<string>Murmur</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.murmur.dictation</string>
+	<key>CFBundleName</key>
+	<string>Murmur</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.4</string>
+	<key>CFBundleVersion</key>
+	<string>4</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Murmur uses your microphone only during dictation. Speech is processed locally and audio is not saved.</string>
+</dict>
+</plist>
