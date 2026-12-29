@@ -15,6 +15,17 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   @Published var mic = AVCaptureDevice.authorizationStatus(for: .audio)
   @Published var revision = 0
   @Published var rescue = ""
+  @Published var formattingEnabled = UserDefaults.standard.bool(forKey: "formattingEnabled") {
+    didSet { UserDefaults.standard.set(formattingEnabled, forKey: "formattingEnabled") }
+  }
+  @Published var formattingModel = UserDefaults.standard.string(forKey: "formattingModel")
+    ?? TranscriptFormatter.defaultModel {
+    didSet { UserDefaults.standard.set(formattingModel, forKey: "formattingModel") }
+  }
+  @Published var formattingPrompt = UserDefaults.standard.string(forKey: "formattingPrompt")
+    ?? TranscriptFormatter.defaultPrompt {
+    didSet { UserDefaults.standard.set(formattingPrompt, forKey: "formattingPrompt") }
+  }
   let history = try? History(
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Murmur"))
@@ -188,37 +199,60 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     let destination = cancel || !trusted ? nil : Destination.current()
     if cancel { hud.hide() }
     audio.stop(cancel: cancel) { result in
-      self.phase = .idle
       if cancel {
+        self.phase = .idle
         if let warning { self.hud.notice(warning) } else { self.hud.hide() }
         return
       }
       switch result {
-      case .failure(let error): self.hud.notice(error.localizedDescription)
+      case .failure(let error):
+        self.phase = .idle
+        self.hud.notice(error.localizedDescription)
       case .success(let text):
         guard !text.isEmpty else {
+          self.phase = .idle
           self.hud.notice(warning ?? "No speech detected")
           return
         }
-        guard destination?.secure != true else {
+        guard !IsSecureEventInputEnabled(), destination?.secure != true,
+              Destination.current()?.secure != true else {
+          self.phase = .idle
           self.hud.notice("Private input • Discarded")
           return
         }
-        let saved =
-          self.history?.add(text, app: self.origin?.localizedName ?? "Dictation", duration: seconds)
-          == true
-        if warning == nil {
-          let dispatched = destination?.insert(text) ?? false
-          print("Paste dispatched: \(dispatched)")
+        let finish: (String) -> Void = { output in
+          defer { self.phase = .idle }
+          guard !IsSecureEventInputEnabled(), Destination.current()?.secure != true else {
+            self.hud.notice("Private input • Discarded")
+            return
+          }
+          let saved = self.history?.add(output, app: self.origin?.localizedName ?? "Dictation",
+                                        duration: seconds) == true
+          if warning == nil {
+            let dispatched = destination?.insert(output) ?? false
+            print("Paste dispatched: \(dispatched)")
+          }
+          self.revision += 1
+          if !saved {
+            self.rescue = output
+            self.show()
+            self.hud.notice("History unavailable • Copy text")
+          } else {
+            self.hud.hide()
+          }
         }
-        self.revision += 1
-        if !saved {
-          self.rescue = text
-          self.show()
-          self.hud.notice("History unavailable • Copy text")
-
+        let key = self.formattingEnabled ? FormatterKeychain.read() : ""
+        if !key.isEmpty {
+          let model = self.formattingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+          let prompt = self.formattingPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+          self.hud.notice("Formatting…")
+          TranscriptFormatter.format(text, settings: .init(
+            key: key,
+            model: model.isEmpty ? TranscriptFormatter.defaultModel : model,
+            prompt: prompt.isEmpty ? TranscriptFormatter.defaultPrompt : prompt
+          ), completion: finish)
         } else {
-          self.hud.hide()
+          finish(text)
         }
       }
     }
