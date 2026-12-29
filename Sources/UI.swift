@@ -206,6 +206,8 @@ struct Library: View {
   @State private var note = ""
   @State private var login = SMAppService.mainApp.status == .enabled
   @State private var summary = ""
+  @State private var formatterKey = ""
+  @State private var formatterKeyStatus = ""
   @FocusState private var searching: Bool
 
   private var recording: Bool { app.phase == .listening || app.phase == .starting }
@@ -508,10 +510,57 @@ struct Library: View {
           }
         }.toggleStyle(.switch).padding(16).background(
           Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        VStack(alignment: .leading, spacing: 12) {
+          Toggle("AI formatting (OpenRouter)", isOn: $app.formattingEnabled)
+          Text("Optional: sends dictated text to OpenRouter and its model provider. If unavailable, the original transcript is used.")
+            .font(Studio.meta).foregroundStyle(.secondary)
+          if app.formattingEnabled {
+            Text("API key").font(Studio.label)
+            HStack {
+              SecureField("sk-or-v1-…", text: $formatterKey)
+              Button("Paste") {
+                if let key = NSPasteboard.general.string(forType: .string) {
+                  formatterKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+              }
+              Button("Save") {
+                if FormatterKeychain.save(formatterKey) {
+                  formatterKey = ""
+                  formatterKeyStatus = "API key saved"
+                } else {
+                  formatterKeyStatus = "Could not save API key"
+                }
+              }.disabled(formatterKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              Button("Remove") {
+                if FormatterKeychain.save("") {
+                  formatterKey = ""
+                  formatterKeyStatus = "API key removed"
+                } else {
+                  formatterKeyStatus = "Could not remove API key"
+                }
+              }
+            }
+            Text(formatterKeyStatus).font(Studio.meta).foregroundStyle(.secondary)
+            Text("Model ID").font(Studio.label)
+            TextField(TranscriptFormatter.defaultModel, text: $app.formattingModel)
+            Text("Formatting prompt").font(Studio.label)
+            TextEditor(text: $app.formattingPrompt)
+              .font(.system(size: 12)).frame(minHeight: 120)
+            Button("Reset defaults") {
+              app.formattingModel = TranscriptFormatter.defaultModel
+              app.formattingPrompt = TranscriptFormatter.defaultPrompt
+            }
+            Link("Get an OpenRouter API key", destination: URL(string: "https://openrouter.ai/keys")!)
+          }
+        }.padding(16).background(
+          Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12)
+        ).onAppear {
+          formatterKeyStatus = FormatterKeychain.read().isEmpty ? "No API key saved" : "API key saved"
+        }
         HStack {
           VStack(alignment: .leading, spacing: 5) {
             Text(summary).font(Studio.label)
-            Text("Only text is saved on this Mac.").font(Studio.meta).foregroundStyle(.secondary)
+            Text(app.formattingEnabled ? "History is stored locally. AI formatting uses OpenRouter." : "Only text is saved on this Mac.").font(Studio.meta).foregroundStyle(.secondary)
           }
           Spacer()
           Button("Clear history…", role: .destructive) { confirm = true }
