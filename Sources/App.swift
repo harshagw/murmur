@@ -42,6 +42,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var capture: Capture?
   private var started = 0.0
   private var pending: Taps.Action?
+  private var skipFormatting: (() -> Void)?
   private var origin: NSRunningApplication?
   @Published private(set) var loginStatus = SMAppService.mainApp.status
   @Published private(set) var loginError: String?
@@ -162,6 +163,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       handsFree = action == .lock
       start()
     case .cancel, .finish:
+      if phase == .finishing, let skipFormatting {
+        if action == .finish { skipFormatting() }
+        else { shortcut.lock() }
+        return
+      }
       if phase == .starting {
         pending = action
         return
@@ -178,12 +184,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     }
   }
   private func start() {
-    if !ready { permissions() }
-    guard mic == .authorized else {
-      shortcut.reset()
-      show()
+    guard microphoneAllowed() else {
+      showMicrophoneNotice()
       return
     }
+    if !trusted { permissions() }
     guard !IsSecureEventInputEnabled(), Destination.current()?.secure != true else {
       shortcut.reset()
       hud.notice("Private input • Dictation paused")
@@ -205,7 +210,26 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       }
     }
   }
+  private func microphoneAllowed() -> Bool {
+    let current = AVCaptureDevice.authorizationStatus(for: .audio)
+    if mic != current { mic = current }
+    return current == .authorized
+  }
+
+  private func showMicrophoneNotice() {
+    shortcut.reset()
+    hud.microphoneAccess(buttonTitle: mic == .notDetermined ? "Allow access" : "Open Settings") {
+      [weak self] in self?.askMic()
+    }
+  }
+
   private func listen() {
+    guard microphoneAllowed() else {
+      queue.async { self.decoder.discard() }
+      phase = .idle
+      showMicrophoneNotice()
+      return
+    }
     let audio = Capture(queue, decoder)
     capture = audio
     audio.update = { [weak self, weak audio] text, level in
@@ -250,6 +274,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     if cancel { hud.hide() }
     let sourceApp = origin?.localizedName ?? "Dictation"
     audio.stop(cancel: cancel) { result in
+      if !self.microphoneAllowed() {
+        self.phase = .idle
+        self.showMicrophoneNotice()
+        return
+      }
       if cancel {
         self.phase = .idle
         if let warning { self.hud.notice(warning) } else { self.hud.hide() }
@@ -270,14 +299,43 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
           self.hud.notice("Private input • Discarded")
           return
         }
-        Task { @MainActor in
-          let finalization = Int((self.now - released) * 1_000)
-          var cleaned = await self.chatGPT.clean(text) { self.hud.formatting() }
-          cleaned.details?.finalizationMilliseconds = finalization
-          self.finish(cleaned.text, app: sourceApp, duration: seconds, cleanup: cleaned.details,
-            destination: warning == nil ? destination : nil)
-        }
+        self.formatAndFinish(text, app: sourceApp, duration: seconds,
+          finalization: Int((self.now - released) * 1_000),
+          destination: warning == nil ? destination : nil)
       }
+    }
+  }
+
+  private func formatAndFinish(_ text: String, app: String, duration: Int, finalization: Int,
+    destination: Destination?
+  ) {
+    var requestedCleanup: CleanupDetails?
+    var requestStart: TimeInterval?
+    let task = Task { @MainActor in
+      var cleaned = await self.chatGPT.clean(text) { details in
+        requestedCleanup = details
+        requestStart = self.now
+        self.shortcut.lock()
+        self.hud.formatting()
+      }
+      guard !Task.isCancelled else { return }
+      self.skipFormatting = nil
+      cleaned.details?.finalizationMilliseconds = finalization
+      self.finish(cleaned.text, app: app, duration: duration, cleanup: cleaned.details,
+        destination: destination)
+    }
+
+    skipFormatting = { [weak self] in
+      guard let self else { return }
+      self.skipFormatting = nil
+      task.cancel()
+      requestedCleanup?.outcome = "Cleanup skipped with Fn. Original used."
+      requestedCleanup?.finalizationMilliseconds = finalization
+      if let requestStart {
+        requestedCleanup?.milliseconds = Int((self.now - requestStart) * 1_000)
+      }
+      self.finish(text, app: app, duration: duration, cleanup: requestedCleanup,
+        destination: destination)
     }
   }
 

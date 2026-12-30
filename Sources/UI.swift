@@ -5,8 +5,21 @@ import SwiftUI
 final class HUD: NSView {
   private var panel: NSPanel?
   private var label = ""
-  private var isFormatting = false
-  private let spinner = NSProgressIndicator(frame: NSRect(x: 128, y: 19, width: 16, height: 16))
+  private enum Activity { case standard, formatting, microphone }
+  private var activity = Activity.standard
+  private lazy var permissionButton: NSButton = {
+    let button = NSButton(title: "", target: self, action: #selector(openMicrophoneAccess))
+    button.bezelStyle = .rounded
+    button.controlSize = .small
+    button.appearance = NSAppearance(named: .darkAqua)
+    button.isHidden = true
+    button.frame = NSRect(x: 238, y: 23, width: 126, height: 28)
+    return button
+  }()
+  private var microphoneAction: (() -> Void)?
+  private let microphoneIcon = NSImage(
+    systemSymbolName: "mic.slash.fill", accessibilityDescription: nil)?
+    .withSymbolConfiguration(.init(paletteColors: [Studio.meter]))
   private var elapsed: Int?
   private var locked = false
   private var dismissal: DispatchWorkItem?
@@ -45,12 +58,7 @@ final class HUD: NSView {
       layer?.addSublayer(bar)
       bars.append(bar)
     }
-    spinner.style = .spinning
-    spinner.controlSize = .small
-    spinner.appearance = NSAppearance(named: .darkAqua)
-    spinner.isDisplayedWhenStopped = false
-    spinner.setAccessibilityElement(false)
-    addSubview(spinner)
+    addSubview(permissionButton)
     panel = w
   }
   private func zoom(_ start: CGFloat, _ end: CGFloat, duration: Double) {
@@ -73,17 +81,22 @@ final class HUD: NSView {
     dismissal?.cancel()
     label = text
     elapsed = nil
-    isFormatting = false
-    spinner.stopAnimation(nil)
+    activity = .standard
+    microphoneAction = nil
     if panel == nil { create() }
     guard let panel else { return }
     reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    panel.ignoresMouseEvents = true
+    permissionButton.isHidden = true
     levels = levels.map { _ in 0 }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    bars.forEach {
-      $0.isHidden = !text.isEmpty
-      $0.bounds.size.height = 3
+    for (index, bar) in bars.enumerated() {
+      bar.removeAnimation(forKey: "formatting")
+      bar.isHidden = !text.isEmpty
+      bar.position = CGPoint(x: 150 + 4 * index, y: 27)
+      bar.backgroundColor = NSColor.white.cgColor
+      bar.bounds.size.height = 3
     }
     layer?.removeAnimation(forKey: "close")
     CATransaction.commit()
@@ -123,15 +136,66 @@ final class HUD: NSView {
     }
   }
   func formatting() {
-    show("Formatting…")
-    isFormatting = true
-    if !reduce { spinner.startAnimation(nil) }
+    show("Formatting transcript")
+    activity = .formatting
+    let heights: [CGFloat] = [7, 13, 20, 13, 7]
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for (index, height) in heights.enumerated() {
+      let bar = bars[index]
+      bar.isHidden = false
+      bar.position = CGPoint(x: 93 + 5 * index, y: 36)
+      bar.bounds.size.height = height
+      bar.backgroundColor = Studio.meter.cgColor
+      bar.opacity = 1
+      if !reduce {
+        let wave = CAKeyframeAnimation(keyPath: "transform.scale.y")
+        wave.values = [0.48, 1.0, 0.48]
+        wave.keyTimes = [0, 0.48, 1]
+        wave.timingFunctions = [
+          CAMediaTimingFunction(name: .easeInEaseOut),
+          CAMediaTimingFunction(name: .easeInEaseOut)
+        ]
+        wave.duration = 0.8
+        wave.beginTime = bar.convertTime(CACurrentMediaTime(), from: nil) + Double(index) * 0.09
+        wave.repeatCount = .infinity
+        bar.add(wave, forKey: "formatting")
+      }
+    }
+    CATransaction.commit()
     needsDisplay = true
   }
+
+  func microphoneAccess(buttonTitle: String, action: @escaping () -> Void) {
+    show("Microphone access is off")
+    activity = .microphone
+    permissionButton.title = buttonTitle
+    permissionButton.isHidden = false
+    microphoneAction = action
+    panel?.ignoresMouseEvents = false
+    scheduleDismissal(after: 7)
+    needsDisplay = true
+  }
+
+  @objc private func openMicrophoneAccess() {
+    let action = microphoneAction
+    hide()
+    action?()
+  }
+
   func hide() {
     guard let panel else { return }
-    spinner.stopAnimation(nil)
-    isFormatting = false
+    dismissal?.cancel()
+    permissionButton.isHidden = true
+    panel.ignoresMouseEvents = true
+    microphoneAction = nil
+    if activity == .formatting {
+      for bar in bars {
+        bar.removeAnimation(forKey: "formatting")
+        bar.isHidden = true
+      }
+    }
+    activity = .standard
     elapsed = nil
     label = ""
     needsDisplay = true
@@ -157,16 +221,31 @@ final class HUD: NSView {
   }
   func notice(_ text: String) {
     show(text)
-    let work = DispatchWorkItem { [weak self] in self?.hide() }
+    scheduleDismissal(after: 2.3)
+  }
+
+  private func scheduleDismissal(after seconds: TimeInterval) {
+    let ticket = generation
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.generation == ticket else { return }
+      self.hide()
+    }
     dismissal = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.3, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
   }
   override func draw(_ dirtyRect: NSRect) {
     let live = elapsed != nil
     let expanded = live && !label.isEmpty
-    let width: CGFloat =
-      isFormatting ? 172 : expanded ? 370 : live ? 168 : min(380, max(150, CGFloat(label.count) * 7.5 + 44))
-    let rect = NSRect(x: (392 - width) / 2, y: 7, width: width, height: expanded ? 80 : 40)
+    let width: CGFloat
+    let height: CGFloat
+    switch activity {
+    case .microphone: (width, height) = (368, 58)
+    case .formatting: (width, height) = (252, 58)
+    case .standard:
+      width = expanded ? 370 : live ? 168 : min(380, max(150, CGFloat(label.count) * 7.5 + 44))
+      height = expanded ? 80 : 40
+    }
+    let rect = NSRect(x: (392 - width) / 2, y: 7, width: width, height: height)
     let bg = NSBezierPath(roundedRect: rect, xRadius: 20, yRadius: 20)
     NSGraphicsContext.saveGraphicsState()
     let shadow = NSShadow()
@@ -190,13 +269,23 @@ final class HUD: NSView {
           .foregroundColor: NSColor.white, .paragraphStyle: style,
         ])
     }
-    guard let elapsed else {
-      var box = rect.insetBy(dx: 12, dy: 11)
-      if isFormatting && !reduce {
-        box.origin.x += 24
-        box.size.width -= 24
+    if activity != .standard {
+      let x: CGFloat = activity == .formatting ? 128 : 57
+      if activity == .microphone {
+        microphoneIcon?.draw(in: NSRect(x: 28, y: 28, width: 17, height: 17))
       }
-      line(label, box)
+      style.alignment = .left
+      line(label, NSRect(x: x, y: 37, width: 174, height: 17), 13)
+      let hint = activity == .formatting ? "Fn to use original" : "Allow access to dictate."
+      (hint as NSString).draw(in: NSRect(x: x, y: 19, width: 166, height: 16), withAttributes: [
+        .font: NSFont.systemFont(ofSize: 11),
+        .foregroundColor: NSColor.white.withAlphaComponent(0.65),
+        .paragraphStyle: style
+      ])
+      return
+    }
+    guard let elapsed else {
+      line(label, rect.insetBy(dx: 12, dy: 11))
       return
     }
     if expanded {
@@ -434,7 +523,15 @@ struct Library: View {
   private var preferences: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        Text("Settings").font(Studio.title)
+        HStack(alignment: .firstTextBaseline) {
+          Text("Settings").font(Studio.title)
+          Spacer()
+          if let version = Murmur.version {
+            Text("Version \(version) · Build \(Murmur.build)")
+              .font(Studio.meta).foregroundStyle(.secondary)
+              .monospacedDigit().textSelection(.enabled)
+          }
+        }
         VStack(alignment: .leading, spacing: 13) {
           HStack {
             Label("Microphone", systemImage: "mic")
@@ -540,10 +637,6 @@ struct Library: View {
           VStack(alignment: .leading, spacing: 5) {
             Text(summary).font(Studio.label)
             Text("Only text is saved on this Mac.").font(Studio.meta).foregroundStyle(.secondary)
-            if let version = Murmur.version {
-              Text("Murmur \(version) (build \(Murmur.build))")
-                .font(Studio.meta).foregroundStyle(.secondary).textSelection(.enabled)
-            }
           }
           Spacer()
           Button("Clear history…", role: .destructive) { confirm = true }

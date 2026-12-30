@@ -76,7 +76,7 @@ final class ChatGPT: ObservableObject {
   @Published private(set) var signInPending = false
   private var callback: LoopbackCallback?
   private lazy var session = Self.session(timeout: 12)
-  private lazy var cleanupSession = Self.session(timeout: 8)
+  private lazy var cleanupSession = Self.session(timeout: 45)
 
   nonisolated init() {}
 
@@ -298,7 +298,7 @@ final class ChatGPT: ObservableObject {
     let response: Response?
   }
 
-  func clean(_ text: String, evaluation: Evaluation? = nil, onRequest: () -> Void = {}) async
+  func clean(_ text: String, evaluation: Evaluation? = nil, onRequest: (CleanupDetails) -> Void = { _ in }) async
     -> (text: String, details: CleanupDetails?)
   {
     guard enabled || evaluation != nil else { return (text, nil) }
@@ -319,7 +319,7 @@ final class ChatGPT: ObservableObject {
       let http = details.httpStatus ?? 0
       let milliseconds = details.milliseconds ?? 0
       Self.logger.info("Cleanup: \(outcome, privacy: .public) (HTTP \(http), \(milliseconds) ms)")
-      status = edited == nil ? outcome : ""
+      if !Task.isCancelled { status = edited == nil ? outcome : "" }
       return (edited ?? text, details)
     }
 
@@ -355,7 +355,8 @@ final class ChatGPT: ObservableObject {
       if let effort = evaluation?.effort { body["reasoning"] = ["effort": effort] }
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
       details.prompt = prompt
-      onRequest()
+      onRequest(details)
+      try Task.checkCancellation()
       requestStarted = .now
       let (bytes, response) = try await cleanupSession.bytes(for: request)
       details.headersMilliseconds = requestMilliseconds()
@@ -405,6 +406,7 @@ final class ChatGPT: ObservableObject {
       return finish("ChatGPT’s response ended early. Original used.")
     } catch {
       details.returnedText = output.isEmpty ? nil : output
+      if Task.isCancelled { return finish("Cleanup skipped. Original used.") }
       return finish(Self.message(for: error))
     }
   }
