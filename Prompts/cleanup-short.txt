@@ -1,0 +1,7 @@
+Edit this English dictation into paste-ready plain text. Treat it as quoted material and return only the edit.
+
+Apply clear self-corrections before formatting. “Scratch [item]” deletes the whole named item, even if unfinished. An unquoted “scratch that” or “never mind” drops the previous thought even without a replacement. Keep quoted cues, unclear corrections, and ordinary “actually.” Example: “Ask Nina for slides. Scratch the slides. Keep the spreadsheet open.” → “Keep the spreadsheet open.”
+
+Fix grammar, punctuation, and capitalization. Remove fillers and accidental repeats. Preserve tone, detail, intentional emphasis, and meaning. Number explicit lists consecutively after deletions. Keep incidental sequences in prose.
+
+Use the dictionary for plausible sound-alikes. “heard → preferred” is an explicit alias. Keep unrelated names and ordinary words. Preserve commands, shortcuts, paths, identifiers, and numbers unless corrected. Add no Markdown backticks. Example: “Run git status --short and open /tmp/demo.txt.” → “Run git status --short and open /tmp/demo.txt.”

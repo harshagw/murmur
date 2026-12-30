@@ -93,6 +93,24 @@ struct Transcript {
   }
 }
 
+struct CleanupDetails: Codable {
+  struct Usage: Codable {
+    struct OutputDetails: Codable { let reasoning_tokens: Int? }
+    struct InputDetails: Codable { let cached_tokens: Int? }
+    let input_tokens, output_tokens, total_tokens: Int?
+    let input_tokens_details: InputDetails?
+    let output_tokens_details: OutputDetails?
+  }
+
+  let original, requestedModel: String
+  var outcome: String
+  var prompt, returnedText, returnedModel, requestID, responseID, errorCode: String?
+  var httpStatus, milliseconds: Int?
+  var headersMilliseconds, firstTextMilliseconds, finalizationMilliseconds: Int?
+  var requestedEffort, reportedEffort: String?
+  var usage: Usage?
+}
+
 struct Record: Identifiable {
   let id: Int64
   let date: Date
@@ -114,24 +132,49 @@ final class History {
         PRAGMA cache_size=-512;
         CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, stamp REAL, app TEXT, body TEXT, seconds INTEGER);
         """, nil, nil, nil) == SQLITE_OK
-    else { throw CocoaError(.fileWriteUnknown) }
+    else {
+      sqlite3_close(db)
+      db = nil
+      throw CocoaError(.fileWriteUnknown)
+    }
+    if !hasCleanupColumn(),
+      sqlite3_exec(db, "ALTER TABLE notes ADD COLUMN cleanup TEXT", nil, nil, nil) != SQLITE_OK,
+      !hasCleanupColumn()
+    {
+      sqlite3_close(db)
+      db = nil
+      throw CocoaError(.fileWriteUnknown)
+    }
   }
+
+  private func hasCleanupColumn() -> Bool {
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(db, "SELECT cleanup FROM notes LIMIT 0", -1, &statement, nil)
+      == SQLITE_OK
+    else { return false }
+    sqlite3_finalize(statement)
+    return true
+  }
+
   deinit { sqlite3_close(db) }
-  func add(_ body: String, app: String, duration: Int) -> Bool {
+  func add(_ body: String, app: String, duration: Int, cleanup: CleanupDetails? = nil) -> Bool {
     var s: OpaquePointer?
-    guard sqlite3_prepare_v2(db, "INSERT INTO notes VALUES(NULL,?,?,?,?)", -1, &s, nil) == SQLITE_OK
+    guard sqlite3_prepare_v2(db, "INSERT INTO notes(stamp,app,body,seconds,cleanup) VALUES(?,?,?,?,?)", -1, &s, nil) == SQLITE_OK
     else { return false }
     defer { sqlite3_finalize(s) }
     sqlite3_bind_double(s, 1, Date().timeIntervalSince1970)
     sqlite3_bind_text(s, 2, app, -1, copy)
     sqlite3_bind_text(s, 3, body, -1, copy)
     sqlite3_bind_int64(s, 4, Int64(duration))
+    if let cleanup, let data = try? JSONEncoder().encode(cleanup) {
+      sqlite3_bind_text(s, 5, String(decoding: data, as: UTF8.self), -1, copy)
+    }
     return sqlite3_step(s) == SQLITE_DONE
   }
   func page(_ query: String, before: Int64 = .max) -> [Record] {
     var s: OpaquePointer?
     let sql =
-      "SELECT * FROM notes WHERE id < ? AND (? = '' OR instr(lower(body),lower(?)) OR instr(lower(app),lower(?))) ORDER BY id DESC LIMIT 40"
+      "SELECT id, stamp, app, body, seconds FROM notes WHERE id < ? AND (? = '' OR instr(lower(body),lower(?)) OR instr(lower(app),lower(?))) ORDER BY id DESC LIMIT 40"
     guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK else { return [] }
     defer { sqlite3_finalize(s) }
     sqlite3_bind_int64(s, 1, before)
@@ -148,6 +191,18 @@ final class History {
     }
     return rows
   }
+  func cleanup(for id: Int64) -> CleanupDetails? {
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(db, "SELECT cleanup FROM notes WHERE id = ?", -1, &statement, nil)
+      == SQLITE_OK
+    else { return nil }
+    defer { sqlite3_finalize(statement) }
+    sqlite3_bind_int64(statement, 1, id)
+    guard sqlite3_step(statement) == SQLITE_ROW, let value = sqlite3_column_text(statement, 0)
+    else { return nil }
+    return try? JSONDecoder().decode(CleanupDetails.self, from: Data(String(cString: value).utf8))
+  }
+
   func delete(_ id: Int64?) -> Bool {
     sqlite3_exec(db, "DELETE FROM notes" + (id.map { " WHERE id = \($0)" } ?? ""), nil, nil, nil)
       == SQLITE_OK

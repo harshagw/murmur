@@ -1,5 +1,6 @@
 import AVFoundation
 import Carbon.HIToolbox
+import ServiceManagement
 import SwiftUI
 
 final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowDelegate {
@@ -22,6 +23,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   let decoder = Decoder()
   let hud = HUD()
   let signal = Signal()
+  let chatGPT = ChatGPT()
   @Published var showPreview = UserDefaults.standard.bool(forKey: "showPreview") {
     didSet {
       UserDefaults.standard.set(showPreview, forKey: "showPreview")
@@ -41,13 +43,68 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var started = 0.0
   private var pending: Taps.Action?
   private var origin: NSRunningApplication?
+  @Published private(set) var loginStatus = SMAppService.mainApp.status
+  @Published private(set) var loginError: String?
+  @Published private(set) var loginUpdating = false
+  static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+  static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+  var loginRegistered: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
+
+  var loginMessage: String? {
+    if loginStatus == .requiresApproval { return "Allow Murmur in Login Items to finish setup." }
+    return loginError
+  }
+
+  func refreshLoginStatus() {
+    loginStatus = SMAppService.mainApp.status
+  }
+
+  @MainActor
+  func setLaunchAtLogin(_ enabled: Bool) {
+    guard !loginUpdating else { return }
+    refreshLoginStatus()
+    guard enabled != loginRegistered else { return }
+    loginError = nil
+    loginUpdating = true
+    Task {
+      defer { loginUpdating = false }
+      let service = SMAppService.mainApp
+      var operationError: NSError?
+      do {
+        if enabled { try service.register() }
+        else { try await service.unregister() }
+      } catch {
+        operationError = error as NSError
+      }
+
+      // The system can publish the new login item shortly after the registration call returns.
+      for attempt in 0..<4 {
+        refreshLoginStatus()
+        if enabled == loginRegistered { return }
+        if attempt < 3 { try? await Task.sleep(for: .milliseconds(250)) }
+      }
+
+      if enabled {
+        loginError = "Couldn’t turn on launch at login. You can add this copy of Murmur under Open at Login in System Settings."
+      } else {
+        loginError = "Couldn’t turn off launch at login. Remove Murmur from Open at Login in System Settings."
+      }
+      if let operationError {
+        loginError = (loginError ?? "") + " (\(operationError.domain) \(operationError.code))"
+      }
+    }
+  }
+
   var ready: Bool { trusted && mic == .authorized }
   var now: Double { ProcessInfo.processInfo.systemUptime }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    installMainMenu()
     menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     refreshMenu()
     permissions()
-    if !ready || UserDefaults.standard.string(forKey: "seenBuild") != "4" { show() }
+    chatGPT.restore()
+    if !ready || UserDefaults.standard.string(forKey: "seenBuild") != Self.build { show() }
     let preview = showPreview
     queue.async {
       self.decoder.previewEnabled = preview
@@ -66,7 +123,10 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       }
     }
   }
-  func applicationDidBecomeActive(_ notification: Notification) { permissions() }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    permissions()
+    refreshLoginStatus()
+  }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
@@ -185,44 +245,82 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     phase = .finishing
     capture = nil
     let seconds = Int(now - started)
+    let released = now
     let destination = cancel || !trusted ? nil : Destination.current()
     if cancel { hud.hide() }
+    let sourceApp = origin?.localizedName ?? "Dictation"
     audio.stop(cancel: cancel) { result in
-      self.phase = .idle
       if cancel {
+        self.phase = .idle
         if let warning { self.hud.notice(warning) } else { self.hud.hide() }
         return
       }
       switch result {
-      case .failure(let error): self.hud.notice(error.localizedDescription)
+      case .failure(let error):
+        self.phase = .idle
+        self.hud.notice(error.localizedDescription)
       case .success(let text):
         guard !text.isEmpty else {
+          self.phase = .idle
           self.hud.notice(warning ?? "No speech detected")
           return
         }
-        guard destination?.secure != true else {
+        guard destination?.secure != true, !IsSecureEventInputEnabled() else {
+          self.phase = .idle
           self.hud.notice("Private input • Discarded")
           return
         }
-        let saved =
-          self.history?.add(text, app: self.origin?.localizedName ?? "Dictation", duration: seconds)
-          == true
-        if warning == nil {
-          let dispatched = destination?.insert(text) ?? false
-          print("Paste dispatched: \(dispatched)")
-        }
-        self.revision += 1
-        if !saved {
-          self.rescue = text
-          self.show()
-          self.hud.notice("History unavailable • Copy text")
-
-        } else {
-          self.hud.hide()
+        Task { @MainActor in
+          let finalization = Int((self.now - released) * 1_000)
+          var cleaned = await self.chatGPT.clean(text) { self.hud.formatting() }
+          cleaned.details?.finalizationMilliseconds = finalization
+          self.finish(cleaned.text, app: sourceApp, duration: seconds, cleanup: cleaned.details,
+            destination: warning == nil ? destination : nil)
         }
       }
     }
   }
+
+  private func finish(_ text: String, app: String, duration: Int, cleanup: CleanupDetails?,
+    destination: Destination?
+  ) {
+    let saved = history?.add(text, app: app, duration: duration, cleanup: cleanup) == true
+    _ = destination?.insert(text)
+    revision += 1
+    phase = .idle
+    if saved {
+      hud.hide()
+    } else {
+      rescue = text
+      show()
+      hud.notice("History unavailable • Copy text")
+    }
+  }
+
+  private func installMainMenu() {
+    let menu = NSMenu()
+    let application = NSMenuItem()
+    let applicationMenu = NSMenu(title: "Murmur")
+    applicationMenu.addItem(withTitle: "Quit Murmur", action: #selector(NSApplication.terminate(_:)),
+      keyEquivalent: "q")
+    menu.addItem(application)
+    menu.setSubmenu(applicationMenu, for: application)
+
+    let edit = NSMenuItem()
+    let editMenu = NSMenu(title: "Edit")
+    let undo = editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    undo.target = nil
+    let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+    redo.keyEquivalentModifierMask = [.command, .shift]
+    editMenu.addItem(.separator())
+    for (title, action, key) in MurmurWindow.edits {
+      editMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+    }
+    menu.addItem(edit)
+    menu.setSubmenu(editMenu, for: edit)
+    NSApp.mainMenu = menu
+  }
+
   private func refreshMenu() {
     guard let menuItem else { return }
     let active = phase == .listening
@@ -257,7 +355,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   @objc func show() {
     permissions()
     if window == nil {
-      let w = NSWindow(
+      let w = MurmurWindow(
         contentRect: NSRect(x: 0, y: 0, width: 666, height: 628),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
         backing: .buffered, defer: false)
@@ -274,11 +372,31 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       w.center()
       window = w
     }
-    window?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
   }
   func windowWillClose(_ notification: Notification) {
-    if ready { UserDefaults.standard.set("4", forKey: "seenBuild") }
+    if ready { UserDefaults.standard.set(Self.build, forKey: "seenBuild") }
     window = nil
+  }
+}
+
+// Accessory apps can receive a shortcut in their window without a visible menu bar.
+private final class MurmurWindow: NSWindow {
+  static let edits: [(String, Selector, String)] = [
+    ("Cut", #selector(NSText.cut(_:)), "x"),
+    ("Copy", #selector(NSText.copy(_:)), "c"),
+    ("Paste", #selector(NSText.paste(_:)), "v"),
+    ("Select All", #selector(NSText.selectAll(_:)), "a")
+  ]
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if super.performKeyEquivalent(with: event) { return true }
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard isKeyWindow, modifiers == .command,
+      let key = event.charactersIgnoringModifiers?.lowercased(),
+      let edit = Self.edits.first(where: { $0.2 == key })
+    else { return false }
+    return NSApp.sendAction(edit.1, to: nil, from: self)
   }
 }

@@ -5,6 +5,8 @@ import SwiftUI
 final class HUD: NSView {
   private var panel: NSPanel?
   private var label = ""
+  private var isFormatting = false
+  private let spinner = NSProgressIndicator(frame: NSRect(x: 128, y: 19, width: 16, height: 16))
   private var elapsed: Int?
   private var locked = false
   private var dismissal: DispatchWorkItem?
@@ -43,6 +45,12 @@ final class HUD: NSView {
       layer?.addSublayer(bar)
       bars.append(bar)
     }
+    spinner.style = .spinning
+    spinner.controlSize = .small
+    spinner.appearance = NSAppearance(named: .darkAqua)
+    spinner.isDisplayedWhenStopped = false
+    spinner.setAccessibilityElement(false)
+    addSubview(spinner)
     panel = w
   }
   private func zoom(_ start: CGFloat, _ end: CGFloat, duration: Double) {
@@ -65,6 +73,8 @@ final class HUD: NSView {
     dismissal?.cancel()
     label = text
     elapsed = nil
+    isFormatting = false
+    spinner.stopAnimation(nil)
     if panel == nil { create() }
     guard let panel else { return }
     reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -112,8 +122,17 @@ final class HUD: NSView {
       needsDisplay = true
     }
   }
+  func formatting() {
+    show("Formatting…")
+    isFormatting = true
+    if !reduce { spinner.startAnimation(nil) }
+    needsDisplay = true
+  }
   func hide() {
     guard let panel else { return }
+    spinner.stopAnimation(nil)
+    isFormatting = false
+    elapsed = nil
     label = ""
     needsDisplay = true
     if reduce {
@@ -146,7 +165,7 @@ final class HUD: NSView {
     let live = elapsed != nil
     let expanded = live && !label.isEmpty
     let width: CGFloat =
-      expanded ? 370 : live ? 168 : min(380, max(150, CGFloat(label.count) * 7.5 + 44))
+      isFormatting ? 172 : expanded ? 370 : live ? 168 : min(380, max(150, CGFloat(label.count) * 7.5 + 44))
     let rect = NSRect(x: (392 - width) / 2, y: 7, width: width, height: expanded ? 80 : 40)
     let bg = NSBezierPath(roundedRect: rect, xRadius: 20, yRadius: 20)
     NSGraphicsContext.saveGraphicsState()
@@ -172,7 +191,12 @@ final class HUD: NSView {
         ])
     }
     guard let elapsed else {
-      line(label, rect.insetBy(dx: 12, dy: 11))
+      var box = rect.insetBy(dx: 12, dy: 11)
+      if isFormatting && !reduce {
+        box.origin.x += 24
+        box.size.width -= 24
+      }
+      line(label, box)
       return
     }
     if expanded {
@@ -204,7 +228,6 @@ struct Library: View {
   @State private var more = false
   @State private var confirm = false
   @State private var note = ""
-  @State private var login = SMAppService.mainApp.status == .enabled
   @State private var summary = ""
   @FocusState private var searching: Bool
 
@@ -229,6 +252,7 @@ struct Library: View {
   }
   private func navigate(_ toSettings: Bool) {
     app.permissions()
+    if toSettings { app.refreshLoginStatus() }
     withAnimation(reduced ? nil : .easeInOut(duration: 0.20)) { settings = toSettings }
   }
   private var toolbar: some View {
@@ -391,7 +415,7 @@ struct Library: View {
                   Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
                 }.padding(.horizontal, 11).padding(.top, index == 0 ? 1 : 20).padding(.bottom, 3)
               }
-              Entry(row: row) {
+              Entry(row: row, loadCleanup: { app.history?.cleanup(for: row.id) }) {
                 if app.history?.delete(row.id) == true {
                   withAnimation(reduced ? nil : Studio.ease) { rows.removeAll { $0.id == row.id } }
                   totals()
@@ -489,29 +513,37 @@ struct Library: View {
           HStack {
             Text("Launch at login")
             Spacer()
-            Toggle(
-              "Launch at login",
-              isOn: Binding(
-                get: { login },
-                set: { value in
-                  do {
-                    if value {
-                      try SMAppService.mainApp.register()
-                    } else {
-                      try SMAppService.mainApp.unregister()
-                    }
-                    login = SMAppService.mainApp.status == .enabled
-                    note = value && !login ? "Check Login Items in Settings" : ""
-                  } catch { note = error.localizedDescription }
-                })
-            ).labelsHidden()
+            if app.loginUpdating { ProgressView().controlSize(.small) }
+            Toggle("Launch at login", isOn: Binding(
+              get: { app.loginRegistered },
+              set: { app.setLaunchAtLogin($0) }))
+              .labelsHidden()
+              .disabled(app.loginUpdating)
+          }
+          if let message = app.loginMessage {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(message).font(Studio.meta).foregroundStyle(.secondary)
+              HStack {
+                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                if app.loginStatus != .requiresApproval {
+                  Button("Show Murmur in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                  }
+                }
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
           }
         }.toggleStyle(.switch).padding(16).background(
           Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        ChatGPTSettings(chatGPT: app.chatGPT)
         HStack {
           VStack(alignment: .leading, spacing: 5) {
             Text(summary).font(Studio.label)
             Text("Only text is saved on this Mac.").font(Studio.meta).foregroundStyle(.secondary)
+            if let version = Murmur.version {
+              Text("Murmur \(version) (build \(Murmur.build))")
+                .font(Studio.meta).foregroundStyle(.secondary).textSelection(.enabled)
+            }
           }
           Spacer()
           Button("Clear history…", role: .destructive) { confirm = true }
@@ -521,13 +553,148 @@ struct Library: View {
   }
 }
 
+private struct ChatGPTSettings: View {
+  @ObservedObject var chatGPT: ChatGPT
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Transcript cleanup").font(Studio.label)
+      Text("Send finished transcripts to OpenAI for light proofreading using your ChatGPT plan.")
+        .font(Studio.meta).foregroundStyle(.secondary)
+      if let account = chatGPT.account {
+        Text(account).font(Studio.meta).foregroundStyle(.secondary)
+        if !chatGPT.models.isEmpty {
+          Picker("ChatGPT model", selection: $chatGPT.model) {
+            ForEach(chatGPT.models, id: \.slug) { model in
+              Text(model.display_name).tag(model.slug)
+            }
+          }
+          Toggle("Clean up dictation with ChatGPT", isOn: $chatGPT.enabled)
+            .toggleStyle(.switch)
+        }
+        HStack {
+          Button("Refresh models") { chatGPT.reloadModels() }
+          Button("Reconnect") { chatGPT.connect() }
+          Button("Disconnect") { chatGPT.disconnect() }
+        }.disabled(chatGPT.busy)
+        Link("Manage ChatGPT usage", destination: URL(string: "https://chatgpt.com/#settings/Usage")!)
+          .font(Studio.meta)
+      } else {
+        Button("Continue with ChatGPT") { chatGPT.connect() }.disabled(chatGPT.busy)
+      }
+      DisclosureGroup("Spelling dictionary") {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Add names, acronyms, and unusual spellings, one per line. Up to 100 entries of 80 characters are sent with each cleanup request.")
+            .font(Studio.meta).foregroundStyle(.secondary)
+          TextEditor(text: $chatGPT.dictionary)
+            .font(.system(.body, design: .monospaced))
+            .frame(height: 92)
+            .accessibilityLabel("Dictionary entries")
+        }.padding(.top, 6)
+      }
+      if chatGPT.busy {
+        HStack {
+          ProgressView().controlSize(.small)
+          if chatGPT.signInPending {
+            Button("Cancel sign-in") { chatGPT.cancelSignIn() }
+          }
+        }
+      }
+      if !chatGPT.status.isEmpty {
+        Text(chatGPT.status).font(Studio.meta).foregroundStyle(.secondary)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+      .padding(16).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+  }
+}
+
+private struct TranscriptDetails: View {
+  let row: Record
+  let cleanup: CleanupDetails?
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Text("Transcript details").font(.title2.bold())
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      }.padding(20)
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          if let cleanup {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(cleanup.outcome).font(Studio.label)
+              if !cleanup.requestedModel.isEmpty { field("Requested model", cleanup.requestedModel) }
+              if let model = cleanup.returnedModel { field("Reported model", model) }
+              if let http = cleanup.httpStatus { field("HTTP status", String(http)) }
+              if let ms = cleanup.finalizationMilliseconds {
+                field("Finish recording to transcript", "\(ms) ms")
+              }
+              if let ms = cleanup.headersMilliseconds { field("Response headers", "\(ms) ms") }
+              if let ms = cleanup.firstTextMilliseconds { field("First response text", "\(ms) ms") }
+              if let ms = cleanup.milliseconds { field("Request time", "\(ms) ms") }
+              if let effort = cleanup.reportedEffort { field("Reported reasoning effort", effort) }
+              if let id = cleanup.requestID { field("Request ID", id) }
+              if let id = cleanup.responseID { field("Response ID", id) }
+              if let error = cleanup.errorCode { field("Error code", error) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Token usage").font(Studio.label)
+              if let usage = cleanup.usage {
+                if let input = usage.input_tokens { field("Input", input.formatted()) }
+                if let output = usage.output_tokens { field("Output", output.formatted()) }
+                if let total = usage.total_tokens { field("Total", total.formatted()) }
+                if let cached = usage.input_tokens_details?.cached_tokens {
+                  field("Cached input", cached.formatted())
+                }
+                if let reasoning = usage.output_tokens_details?.reasoning_tokens {
+                  field("Reasoning", reasoning.formatted())
+                }
+              } else {
+                Text("OpenAI didn’t report token usage.").foregroundStyle(.secondary)
+              }
+            }
+            section("Original transcript", cleanup.original)
+            section("ChatGPT response", cleanup.returnedText ?? "No response text received.")
+            if let prompt = cleanup.prompt { section("Cleanup prompt", prompt) }
+          } else {
+            Text("No cleanup details were recorded for this dictation.").foregroundStyle(.secondary)
+            section("Saved transcript", row.text)
+          }
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+      }
+    }.frame(width: 560, height: 510)
+  }
+
+  private func field(_ label: String, _ value: String) -> some View {
+    LabeledContent(label, value: value).font(Studio.meta)
+  }
+
+  private func section(_ label: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Text(label).font(Studio.label)
+      Text(value).font(Studio.text).frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 private struct Entry: View {
   let row: Record
+  let loadCleanup: () -> CleanupDetails?
   let remove: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduced
   @State private var hovered = false
   @State private var copied = false
   @State private var ask = false
+  @State private var showDetails = false
+  @State private var cleanup: CleanupDetails?
+
+  private func openDetails() {
+    cleanup = loadCleanup()
+    showDetails = true
+  }
   @FocusState private var focused: Bool
   @State private var icon: NSImage?
   private var actions: some View {
@@ -549,6 +716,7 @@ private struct Entry: View {
           Clipboard.copy(row.text)
           copied = true
         }
+        Button("Transcript details…", action: openDetails)
         Divider()
         Button("Delete…", role: .destructive) { ask = true }
       } label: {
@@ -594,8 +762,10 @@ private struct Entry: View {
           Clipboard.copy(row.text)
           copied = true
         }
+        Button("Transcript details…", action: openDetails)
         Button("Delete…", role: .destructive) { ask = true }
       }
+      .sheet(isPresented: $showDetails) { TranscriptDetails(row: row, cleanup: cleanup) }
       .alert("Delete this transcript?", isPresented: $ask) {
         Button("Delete", role: .destructive, action: remove)
         Button("Cancel", role: .cancel) {}

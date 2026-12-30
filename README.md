@@ -14,6 +14,28 @@ Murmur checks the focused app and field again before insertion. Direct Accessibi
 
 Audio is processed in memory. Local transcripts, source app names, timestamps and durations remain until deleted in ~/Library/Application Support/Murmur/history.sqlite. The file has no app-level encryption. No analytics or online speech service. The bundled English/Russian/Ukrainian pack runs with the language fixed to en.
 
+## Optional ChatGPT cleanup
+
+In Murmur Settings, choose Continue with ChatGPT, select a model your account offers, then enable cleanup. Murmur sends the finished transcript to OpenAI and uses your ChatGPT plan allowance. Audio stays on your Mac. Entries in the optional spelling dictionary are sent with the transcript. If the request fails or takes too long, Murmur uses the original transcript.
+
+## Evaluate the cleanup prompt
+
+With a current ChatGPT sign-in in Murmur, run this from the repository in Terminal:
+
+```sh
+Murmur.app/Contents/MacOS/Murmur --evaluate-cleanup gpt-6-luna Prompts/cleanup.txt Tests/cleanup-examples.json > .cache/luna-cleanup.jsonl
+```
+
+The command sends the 20 examples using your ChatGPT plan and writes one JSON record per result. Edit the prompt or fixture and rerun to compare results without rebuilding. The evaluation does not paste text or add to History.
+
+To compare latency and token usage, append `Prompts/cleanup-short.txt` and save to a new file:
+
+```sh
+Murmur.app/Contents/MacOS/Murmur --evaluate-cleanup gpt-6-luna Prompts/cleanup.txt Tests/cleanup-examples.json Prompts/cleanup-short.txt > .cache/luna-latency.jsonl
+```
+
+This runs the baseline, baseline with reasoning effort set to `none`, and short prompt with default effort. It sends one request at a time in rotating order and records response-header time, first-text time, total request time, and OpenAI's token usage and reported reasoning effort when available.
+
 ## Development
 
 - Run ./test.sh after building for gesture, focus, history and compilation checks. With .cache/sample.wav present it also exercises stereo audio through the capture pool, resampling and TinyASR.
