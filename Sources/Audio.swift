@@ -22,11 +22,16 @@ final class Decoder {
     guard let model else { throw Fault("Model load failed. " + String(cString: error)) }
     tinyasr_set_threads(model, threads)
   }
-  func begin() throws {
+  func begin(beam: Int = 4, threads: Int? = nil, title: String = "", nearby: String = "",
+    hints: String = "") throws {
     guard let model else { throw Fault("Model unavailable") }
     var error = [CChar](repeating: 0, count: 512)
-    session = tinyasr_session_new(model, "en", nil, 4, 1, &error, 512)
+    if let threads { tinyasr_set_threads(model, UInt32(max(1, threads))) }
+    session = tinyasr_session_new(model, "en", nil, UInt32(min(16, max(1, beam))), 1, &error, 512)
     guard session != nil else { throw Fault("English unavailable. " + String(cString: error)) }
+    if !title.isEmpty || !nearby.isEmpty || !hints.isEmpty {
+      tinyasr_session_set_context(session, title, nearby, hints, 0)
+    }
   }
   private func read(_ json: UnsafePointer<CChar>?) throws {
     guard let json else { throw Fault("Recognition interrupted") }
@@ -156,6 +161,17 @@ final class Capture {
     let level = min(1, sqrt(rms * 7))
     DispatchQueue.main.async { self.update?(preview, level) }
   }
+  func detach() {
+    lock.lock()
+    open = false
+    lock.unlock()
+    if tapped {
+      engine.inputNode.removeTap(onBus: 0)
+      engine.stop()
+      tapped = false
+    }
+  }
+
   func stop(cancel: Bool, completion: @escaping (Result<String, Error>) -> Void) {
     lock.lock()
     open = false
@@ -167,14 +183,11 @@ final class Capture {
         defer { self.decoder.discard() }
         if cancel { return "" }
         guard !self.failed else { throw Fault("Audio capture interrupted") }
-        try self.convert(nil)
+        if self.converter != nil { try self.convert(nil) }
         return try self.decoder.finish()
       }
       DispatchQueue.main.async { completion(result) }
     }
-    if tapped {
-      engine.inputNode.removeTap(onBus: 0)
-      engine.stop()
-    }
+    detach()
   }
 }

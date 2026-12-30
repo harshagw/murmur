@@ -7,7 +7,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   enum Phase { case loading, idle, starting, listening, finishing, broken }
   @Published var phase: Phase = .loading {
     didSet {
-      if phase == .idle || phase == .broken { shortcut.reset() }
+      if phase == .idle || phase == .broken {
+        shortcut.reset()
+        context = WritingContext(app: "Dictation")
+        origin = nil
+      }
       refreshMenu()
     }
   }
@@ -35,6 +39,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var menuItem: NSStatusItem!
   private var window: NSWindow?
   private var route: Any?
+  private var recoveringInput = false
   private let shortcut = Shortcut()
   @Published var shortcutReady = false
   @Published var handsFree = false
@@ -44,7 +49,25 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var pending: Taps.Action?
   @Published private(set) var formatting = false
   private var skipFormatting: (() -> Void)?
-  private var origin: NSRunningApplication?
+  private var origin: Destination?
+  private var context = WritingContext(app: "Dictation")
+  static let threadLimit: Int = {
+    var count: Int32 = 0
+    var size = MemoryLayout.size(ofValue: count)
+    if sysctlbyname("hw.perflevel0.physicalcpu", &count, &size, nil, 0) == 0, count > 0 {
+      return Int(count)
+    }
+    return max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
+  }()
+  @Published var beam = min(16, max(1, UserDefaults.standard.object(forKey: "beam") as? Int ?? 4)) {
+    didSet { UserDefaults.standard.set(beam, forKey: "beam") }
+  }
+  @Published var threads = min(Murmur.threadLimit, max(1, UserDefaults.standard.integer(forKey: "threads"))) {
+    didSet { UserDefaults.standard.set(threads, forKey: "threads") }
+  }
+  @Published var useContext = UserDefaults.standard.object(forKey: "useContext") as? Bool ?? true {
+    didSet { UserDefaults.standard.set(useContext, forKey: "useContext") }
+  }
   @Published private(set) var loginStatus = SMAppService.mainApp.status
   @Published private(set) var loginError: String?
   @Published private(set) var loginUpdating = false
@@ -105,6 +128,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     refreshMenu()
     permissions()
+    shortcut.pasteLast = { [weak self] in self?.pasteLast() }
     chatGPT.restore()
     if !ready || UserDefaults.standard.string(forKey: "seenBuild") != Self.build { show() }
     let preview = showPreview
@@ -192,18 +216,26 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       return
     }
     if !trusted { permissions() }
-    guard !IsSecureEventInputEnabled(), Destination.current()?.secure != true else {
+    let target = Destination.current()
+    guard !IsSecureEventInputEnabled(), target?.secure != true else {
       shortcut.reset()
       hud.notice("Private input • Dictation paused")
       return
     }
-    origin = NSWorkspace.shared.frontmostApplication
+    origin = target
+    let source = target?.app.localizedName ?? "Murmur"
+    context = (useContext ? target?.context() : nil) ?? WritingContext(app: source)
+    let title = context.title
+    let nearby = context.nearby.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hints = Vocabulary.hints(Vocabulary.saved, matching: title + " " + nearby)
+    let beam = self.beam
+    let threads = self.threads
     phase = .starting
     pending = nil
     hud.begin(locked: handsFree)
     queue.async {
       do {
-        try self.decoder.begin()
+        try self.decoder.begin(beam: beam, threads: threads, title: title, nearby: nearby, hints: hints)
         DispatchQueue.main.async { self.listen() }
       } catch {
         DispatchQueue.main.async {
@@ -233,6 +265,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       showMicrophoneNotice()
       return
     }
+    recoveringInput = false
+    attachMicrophone()
+  }
+
+  private func attachMicrophone() {
     let audio = Capture(queue, decoder)
     capture = audio
     audio.update = { [weak self, weak audio] text, level in
@@ -241,11 +278,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       self.hud.meter(self.showPreview ? text : "", level, Int(self.now - self.started))
     }
     audio.failure = { [weak self, weak audio] error in
-      guard let self, self.capture === audio else { return }
+      guard let self, let audio, self.capture === audio else { return }
       self.end(cancel: true, warning: error.localizedDescription)
     }
     phase = .listening
-    started = now
+    if !recoveringInput { started = now }
     if let pending {
       end(cancel: true, warning: pending == .finish ? "Too short" : nil)
       return
@@ -256,11 +293,33 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       route = NotificationCenter.default.addObserver(
         forName: .AVAudioEngineConfigurationChange, object: audio.engine, queue: .main
       ) { [weak self, weak audio] _ in
-        guard let self, self.capture === audio else { return }
-        self.end(cancel: false, warning: "Microphone changed")
+        guard let self, let audio, self.capture === audio else { return }
+        self.recoverMicrophone(audio)
       }
-    } catch { end(cancel: true, warning: error.localizedDescription) }
+    } catch {
+      end(cancel: !recoveringInput, warning: error.localizedDescription)
+    }
   }
+  private func recoverMicrophone(_ audio: Capture) {
+    guard phase == .listening, !recoveringInput else {
+      end(cancel: false, warning: "Microphone changed")
+      return
+    }
+    if let route { NotificationCenter.default.removeObserver(route) }
+    route = nil
+    recoveringInput = true
+    audio.detach()
+    // Keep the decoder and any queued speech. Rebuild the converter for the new device.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak audio] in
+      guard let self, let audio, self.capture === audio, self.phase == .listening else { return }
+      guard self.microphoneAllowed() else {
+        self.end(cancel: true)
+        return
+      }
+      self.attachMicrophone()
+    }
+  }
+
   private func end(cancel: Bool, warning: String? = nil) {
     guard phase == .listening, let audio = capture else { return }
     if let route {
@@ -275,7 +334,9 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     let released = now
     let destination = cancel || !trusted ? nil : Destination.current()
     if cancel { hud.hide() }
-    let sourceApp = origin?.localizedName ?? "Dictation"
+    let sourceApp = context.app
+    let sameInput = origin?.matches(destination) == true
+    origin = nil
     audio.stop(cancel: cancel) { result in
       if !self.microphoneAllowed() {
         self.phase = .idle
@@ -304,7 +365,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
         }
         self.formatAndFinish(text, app: sourceApp, duration: seconds,
           finalization: Int((self.now - released) * 1_000),
-          destination: warning == nil ? destination : nil)
+          destination: warning == nil && sameInput ? destination : nil)
       }
     }
   }
@@ -315,7 +376,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     var requestedCleanup: CleanupDetails?
     var requestStart: TimeInterval?
     let task = Task { @MainActor in
-      var cleaned = await self.chatGPT.clean(text, onRequest: { details in
+      var cleaned = await self.chatGPT.clean(text, context: self.useContext ? self.context : nil, onRequest: { details in
         requestedCleanup = details
         requestStart = self.now
         self.shortcut.lock()
@@ -350,7 +411,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     destination: Destination?
   ) {
     // Post the paste before encoding diagnostics or waiting for SQLite to sync.
-    let posted = destination?.insert(text) == true
+    let posted = destination?.insert(text, spacing: useContext) == true
     if formatting { formatting = false }
     let saved = history?.add(text, app: app, duration: duration, cleanup: cleanup) == true
     revision += 1
@@ -411,6 +472,14 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     menuItem.menu = menu
   }
   @objc private func quit() { NSApp.terminate(nil) }
+  private func pasteLast() {
+    guard phase == .idle, let target = Destination.current(), !target.secure else { return }
+    guard let text = history?.page("").first?.text else {
+      hud.notice("No transcripts yet")
+      return
+    }
+    if !target.insert(text, spacing: useContext) { hud.notice("Couldn’t paste • Open History") }
+  }
   @objc private func copyLast() {
     if let text = history?.page("").first?.text {
       Clipboard.copy(text)

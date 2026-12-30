@@ -8,6 +8,7 @@ final class Shortcut {
   private var timer: DispatchWorkItem?
   private var gesture = Taps()
   var action: ((Taps.Action) -> Void)?
+  var pasteLast: (() -> Void)?
   var feedback: ((String) -> Void)?
 
   func install(trusted: Bool) -> Bool {
@@ -40,7 +41,12 @@ final class Shortcut {
   }
   @discardableResult
   func handle(_ event: NSEvent) -> Bool {
-    receive(
+    if event.type == .keyDown, event.keyCode == 9,
+      event.modifierFlags.intersection([.command, .option, .shift, .control]) == [.command, .option, .control] {
+      if !event.isARepeat { pasteLast?() }
+      return true
+    }
+    return receive(
       type: event.type, code: event.keyCode, flags: event.modifierFlags, time: event.timestamp)
   }
   @discardableResult

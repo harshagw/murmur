@@ -335,6 +335,7 @@ struct Library: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduced
   @State private var settings = false
+  @State private var vocabulary = false
   @State private var query = ""
   @State private var loadedQuery: String?
   @State private var rows: [Record] = []
@@ -376,6 +377,13 @@ struct Library: View {
         Text("Murmur").font(Studio.brand).tracking(-0.45)
       }
       Spacer()
+      if !settings {
+        Picker("Page", selection: $vocabulary) {
+          Text("History").tag(false)
+          Text("Vocabulary").tag(true)
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        Spacer()
+      }
       if settings {
         Button("Done") { navigate(false) }.keyboardShortcut(.cancelAction)
       } else {
@@ -405,7 +413,7 @@ struct Library: View {
       if settings {
         preferences.transition(.opacity)
       } else {
-        library
+        if vocabulary { VocabularyPage(chatGPT: app.chatGPT) } else { library }
         footer
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -546,7 +554,7 @@ struct Library: View {
                   Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
                 }.padding(.horizontal, 11).padding(.top, index == 0 ? 1 : 20).padding(.bottom, 3)
               }
-              Entry(row: row, loadCleanup: { app.history?.cleanup(for: row.id) }) {
+              Entry(row: row, app: app, loadCleanup: { app.history?.cleanup(for: row.id) }) {
                 if app.history?.delete(row.id) == true {
                   withAnimation(reduced ? nil : Studio.ease) { rows.removeAll { $0.id == row.id } }
                   totals()
@@ -680,7 +688,20 @@ struct Library: View {
           }
         }.toggleStyle(.switch).padding(16).background(
           Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        Toggle("Use writing context", isOn: $app.useContext).toggleStyle(.switch)
+        Text("Use the app, window title and nearby input to recognize terms and adapt the writing style. When ChatGPT is on, this context also goes to OpenAI.")
+          .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         ChatGPTSettings(chatGPT: app.chatGPT)
+        DisclosureGroup("Advanced") {
+          VStack(alignment: .leading, spacing: 10) {
+            Stepper("Beam width · \(app.beam)", value: $app.beam, in: 1...16)
+            Text("1–16. Wider searches consider more possible transcriptions.")
+            Stepper("CPU threads · \(app.threads)", value: $app.threads, in: 1...Murmur.threadLimit)
+            Text("1–\(Murmur.threadLimit). More threads can speed up decoding and use more power.")
+            Button("Restore defaults") { app.beam = 4; app.threads = 1 }
+          }.padding(12).font(Studio.meta)
+        }
+        Text("Press ⌃⌥⌘V in another app to paste your last transcript.").font(Studio.meta)
         HStack {
           VStack(alignment: .leading, spacing: 5) {
             Text(summary).font(Studio.label)
@@ -700,7 +721,7 @@ private struct ChatGPTSettings: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Transcript cleanup").font(Studio.label)
-      Text("When cleanup is on, Murmur sends finished transcripts and dictionary entries to OpenAI using your ChatGPT plan. Audio stays on your Mac.")
+      Text("Connecting enables ChatGPT cleanup. Murmur sends transcripts and vocabulary to OpenAI using your plan. Audio stays on your Mac.")
         .font(Studio.meta).foregroundStyle(.secondary)
       if let notice = Bundle.main.url(forResource: "PRIVACY", withExtension: "md") {
         Button("Read privacy notice") { NSWorkspace.shared.open(notice) }
@@ -721,7 +742,7 @@ private struct ChatGPTSettings: View {
             Toggle(isOn: $chatGPT.instantReplies) {
               VStack(alignment: .leading, spacing: 3) {
                 Text("Instant replies")
-                Text("Use the local transcript for five words or fewer. Skips ChatGPT and spelling corrections.")
+                Text("Use the local transcript for five words or fewer. Local vocabulary hints still apply.")
                   .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
               }
             }.toggleStyle(.switch)
@@ -736,16 +757,6 @@ private struct ChatGPTSettings: View {
           .font(Studio.meta)
       } else {
         Button("Continue with ChatGPT") { chatGPT.connect() }.disabled(chatGPT.busy)
-      }
-      DisclosureGroup("Spelling dictionary") {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Add names, acronyms, and unusual spellings, one per line. Up to 100 entries of 80 characters are sent with each cleanup request.")
-            .font(Studio.meta).foregroundStyle(.secondary)
-          TextEditor(text: $chatGPT.dictionary)
-            .font(.system(.body, design: .monospaced))
-            .frame(height: 92)
-            .accessibilityLabel("Dictionary entries")
-        }.padding(.top, 6)
       }
       if chatGPT.busy {
         HStack {
@@ -841,6 +852,41 @@ private struct TranscriptDetails: View {
 
 private struct Entry: View {
   let row: Record
+  @ObservedObject var app: Murmur
+  @State private var editing = false
+  @State private var draft = ""
+  @State private var message = ""
+  @State private var processing = false
+  @State private var proposed: CleanupDetails?
+  @State private var selection = ""
+
+  private func edit() {
+    selection = ""
+    draft = row.text
+    proposed = nil
+    message = ""
+    editing = true
+  }
+
+  private func retry() {
+    let original = loadCleanup()?.original ?? row.text
+    processing = true
+    message = ""
+    Task {
+      let result = await app.chatGPT.clean(original,
+        context: app.useContext ? WritingContext(app: row.app) : nil, retry: true)
+      processing = false
+      guard result.details?.outcome.hasPrefix("Completed.") == true else {
+        message = result.details?.outcome ?? "Enable ChatGPT in Settings."
+        return
+      }
+      selection = ""
+      draft = result.text
+      proposed = result.details
+      editing = true
+    }
+  }
+
   let loadCleanup: () -> CleanupDetails?
   let remove: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduced
@@ -865,6 +911,9 @@ private struct Entry: View {
       Clipboard.copy(loadCleanup()?.original ?? row.text)
       copied = true
     }
+    Button("Edit transcript", action: edit).disabled(processing || editing)
+    Button("Reprocess original with ChatGPT…", action: retry)
+      .disabled(processing || editing || !app.chatGPT.enabled)
     Button("Transcript details…", action: openDetails)
     Divider()
     Button("Delete…", role: .destructive) { ask = true }
@@ -892,6 +941,8 @@ private struct Entry: View {
           try? await Task.sleep(for: .seconds(1.3))
           if !Task.isCancelled { copied = false }
         }
+      Button(action: edit) { Image(systemName: "pencil").frame(width: 26, height: 28) }
+        .buttonStyle(Press()).help("Edit transcript").disabled(editing || processing)
       Menu { commands } label: {
         Image(systemName: "ellipsis").frame(width: 25, height: 28)
       }
@@ -919,9 +970,31 @@ private struct Entry: View {
           Spacer(minLength: 0)
           actions
         }.frame(height: 28)
-        Text(row.text).font(Studio.text).lineSpacing(4).textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading).fixedSize(
-            horizontal: false, vertical: true)
+        if editing {
+          HistoryEditor(text: $draft, selection: $selection)
+            .frame(height: 114).padding(6).background(.background, in: RoundedRectangle(cornerRadius: 7))
+          HStack {
+            Button("Add selection to Vocabulary") {
+              let terms = Vocabulary.entries(app.chatGPT.dictionary + "\n" + selection)
+              app.chatGPT.dictionary = terms.joined(separator: "\n")
+              message = "Saved to Vocabulary"
+            }.disabled(selection.isEmpty || selection.count > 80 || selection.contains(where: \.isNewline))
+            Spacer()
+            Button("Cancel") { editing = false; message = "" }
+            Button("Save") {
+              if app.history?.update(row, text: draft, details: proposed) == true {
+                editing = false
+                message = ""
+                app.revision += 1
+              } else { message = "Couldn’t save the edit." }
+            }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+        } else {
+          Text(row.text).font(Studio.text).lineSpacing(4).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        }
+        if processing { ProgressView("Proofreading…").controlSize(.small) }
+        if !message.isEmpty { Text(message).font(Studio.meta).foregroundStyle(.secondary) }
       }
     }.padding(.horizontal, 11).padding(.top, 9).padding(.bottom, 14)
       .background(
@@ -938,4 +1011,113 @@ private struct Entry: View {
         Button("Cancel", role: .cancel) {}
       }
   }
+}
+
+private struct VocabularyPage: View {
+  @ObservedObject var chatGPT: ChatGPT
+  @State private var draft = ""
+  @State private var original: String?
+  @State private var error = ""
+  @FocusState private var focused: Bool
+
+  private var terms: [String] { Vocabulary.entries(chatGPT.dictionary) }
+
+  private func reset() {
+    original = nil
+    draft = ""
+    error = ""
+  }
+
+  private func save() {
+    let additions = Vocabulary.entries(draft)
+    guard !additions.isEmpty else { return }
+    guard additions.allSatisfy({ $0.count <= 80 }) else {
+      error = "Use up to 80 characters per entry."
+      return
+    }
+    var updated = terms
+    if let original, let index = updated.firstIndex(of: original) {
+      updated.replaceSubrange(index...index, with: additions)
+    } else {
+      updated.insert(contentsOf: additions, at: 0)
+    }
+    chatGPT.dictionary = Vocabulary.entries(updated.joined(separator: "\n")).joined(separator: "\n")
+    reset()
+    focused = true
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Vocabulary").font(Studio.title).tracking(-0.45)
+      HStack {
+        TextField("Add a name, phrase or alias", text: $draft, axis: .vertical)
+          .lineLimit(1...4).textFieldStyle(.plain).focused($focused)
+          .onKeyPress(.return) { save(); return .handled }
+        if original != nil { Button("Cancel", action: reset) }
+        Button(original == nil ? "Add" : "Save", action: save)
+          .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }.padding(10).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+      Text("Paste one entry per line. For aliases, use Marmer → Murmur. TinyASR gets up to 32 hints and ChatGPT gets up to 100 entries.")
+        .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if !error.isEmpty { Text(error).foregroundStyle(.red) }
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(terms, id: \.self) { term in
+            HStack {
+              Button {
+                original = term
+                draft = term
+                error = ""
+                focused = true
+              } label: {
+                Text(term).font(Studio.text).frame(maxWidth: .infinity, alignment: .leading)
+                  .contentShape(Rectangle())
+              }.buttonStyle(.plain).help("Edit entry")
+              Button {
+                chatGPT.dictionary = terms.filter { $0 != term }.joined(separator: "\n")
+                if original == term { reset() }
+              } label: {
+                Image(systemName: "xmark.circle").frame(width: 28, height: 28)
+              }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(term)")
+            }.padding(.vertical, 5)
+            Divider()
+          }
+        }
+      }
+    }.padding(.horizontal, Studio.inset).padding(.top, 20)
+  }
+}
+
+private struct HistoryEditor: NSViewRepresentable {
+  @Binding var text: String
+  @Binding var selection: String
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    let editor: HistoryEditor
+    init(_ editor: HistoryEditor) { self.editor = editor }
+    func textDidChange(_ notification: Notification) {
+      if let view = notification.object as? NSTextView { editor.text = view.string }
+    }
+    func textViewDidChangeSelection(_ notification: Notification) {
+      guard let view = notification.object as? NSTextView else { return }
+      editor.selection = (view.string as NSString).substring(with: view.selectedRange())
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSTextView.scrollableTextView()
+    if let view = scroll.documentView as? NSTextView {
+      view.isRichText = false
+      view.allowsUndo = true
+      view.font = .systemFont(ofSize: 14)
+      view.string = text
+      view.delegate = context.coordinator
+    }
+    return scroll
+  }
+
+  func updateNSView(_ view: NSScrollView, context: Context) {}
 }

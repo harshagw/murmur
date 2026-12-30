@@ -223,6 +223,23 @@ final class History {
     return try? JSONDecoder().decode(CleanupDetails.self, from: Data(String(cString: value).utf8))
   }
 
+  func update(_ row: Record, text: String, details: CleanupDetails? = nil) -> Bool {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+    let original = cleanup(for: row.id)
+    let saved = details ?? original ?? CleanupDetails(
+      original: row.text, requestedModel: "", outcome: "Edited in History")
+    guard let data = try? JSONEncoder().encode(saved) else { return false }
+    var statement: OpaquePointer?
+    let sql = "UPDATE notes SET body=?, cleanup=? WHERE id=? AND body=?"
+    guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+    defer { sqlite3_finalize(statement) }
+    sqlite3_bind_text(statement, 1, text, -1, copy)
+    sqlite3_bind_text(statement, 2, String(decoding: data, as: UTF8.self), -1, copy)
+    sqlite3_bind_int64(statement, 3, row.id)
+    sqlite3_bind_text(statement, 4, row.text, -1, copy)
+    return sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) == 1
+  }
+
   func delete(_ id: Int64?) -> Bool {
     sqlite3_exec(db, "DELETE FROM notes" + (id.map { " WHERE id = \($0)" } ?? ""), nil, nil, nil)
       == SQLITE_OK
@@ -251,5 +268,73 @@ extension History {
     defer { sqlite3_finalize(s) }
     guard sqlite3_step(s) == SQLITE_ROW else { return (0, 0) }
     return (Int(sqlite3_column_int64(s, 0)), Int(sqlite3_column_int64(s, 1)))
+  }
+}
+
+enum Vocabulary {
+  static var saved: String {
+    get { UserDefaults.standard.string(forKey: "chatGPTDictionary") ?? "" }
+    set { UserDefaults.standard.set(newValue, forKey: "chatGPTDictionary") }
+  }
+
+  static func entries(_ text: String) -> [String] {
+    var seen = Set<String>()
+    return text.split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+  }
+
+  static func hints(_ text: String, matching context: String) -> String {
+    let terms = entries(text).filter { $0.count <= 80 }.compactMap {
+      $0.components(separatedBy: "→").last?.trimmingCharacters(in: .whitespaces)
+    }
+    var matched = [String]()
+    var others = [String]()
+    for term in entries(terms.joined(separator: "\n")) {
+      if context.localizedCaseInsensitiveContains(term) { matched.append(term) }
+      else { others.append(term) }
+    }
+    return (matched + others).prefix(32).joined(separator: "\n")
+  }
+}
+
+struct WritingContext: Encodable {
+  var app: String
+  var title = ""
+  var before = ""
+  var selection = ""
+  var after = ""
+
+  var nearby: String { [before, selection, after].joined(separator: " ") }
+
+  var style: String {
+    let name = app.lowercased()
+    let browser = ["chrome", "safari", "firefox", "edge", "arc", "brave", "zen", "orion"]
+      .contains { name.contains($0) }
+    let source = browser ? title.lowercased() : name
+    func matches(_ apps: [String]) -> Bool {
+      apps.contains { source == $0 || source.hasSuffix(" - " + $0)
+        || source.hasSuffix(" — " + $0) || source.hasPrefix($0 + " - ")
+        || source.hasPrefix($0 + " | ") || source.hasSuffix(" | " + $0) }
+    }
+    if matches(["terminal", "iterm", "iterm2", "warp", "ghostty"]) {
+      return "Terminal. Keep literal commands, case, flags and paths. Avoid added sentence punctuation on commands."
+    }
+    if matches(["codex", "chatgpt", "claude", "gemini"]) {
+      return "AI prompt. Keep the speaker's requests, constraints and questions precise. Never answer them."
+    }
+    if matches(["cursor", "code", "visual studio code", "xcode", "windsurf", "github"]) {
+      return "Development. Preserve identifiers, filenames, syntax and technical phrasing."
+    }
+    if matches(["mail", "gmail", "outlook", "microsoft outlook"]) {
+      return "Email. Use polished, professional paragraphs. Avoid adding greetings or signatures."
+    }
+    if matches(["messages", "slack", "whatsapp", "discord", "telegram", "teams"]) {
+      return "Chat. Keep it conversational and concise. Preserve casual phrasing."
+    }
+    if matches(["notes", "notion", "pages", "google docs", "word", "microsoft word"]) {
+      return "Document. Use readable paragraphs and format clearly spoken lists."
+    }
+    return "General. Preserve the speaker's natural tone."
   }
 }

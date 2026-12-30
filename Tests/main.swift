@@ -110,6 +110,19 @@ let h = try History(dir)
 for i in 0..<85 { precondition(h.add("test \(i)", app: "Notes", duration: 5)) }
 precondition(h.page("").count == 40 && h.page("", before: 6).count == 5)
 precondition(h.page("NOTES").count == 40 && h.page("TEST 84").first?.text == "test 84")
+let latest = h.page("").first!
+precondition(h.update(latest, text: "edited"))
+precondition(!h.update(latest, text: "stale"))
+precondition(h.page("edited").first?.id == latest.id)
+precondition(h.cleanup(for: latest.id)?.original == "test 84")
+precondition(h.update(h.page("").first!, text: "edited again"))
+precondition(h.cleanup(for: latest.id)?.original == "test 84")
+precondition(Vocabulary.entries("DevRev\n devrev \n\nKaze") == ["DevRev", "Kaze"])
+precondition(Vocabulary.hints("Kaze\nMarmer → Murmur\nmurmur", matching: "Murmur") == "Murmur\nKaze")
+let words = (1...40).map { "term\($0)" }.joined(separator: "\n")
+precondition(Vocabulary.hints(words, matching: "").split(separator: "\n").count == 32)
+precondition(WritingContext(app: "Safari", title: "Inbox - Gmail").style.hasPrefix("Email"))
+precondition(WritingContext(app: "Codex").style.hasPrefix("AI prompt"))
 precondition(h.delete(85) && h.page("84").isEmpty)
 precondition(h.delete(nil) && h.page("").isEmpty)
 print("PASS • partials, corrections, history, pagination and delete")
@@ -120,7 +133,7 @@ if CommandLine.arguments.count > 1 {
   let capture = Capture(queue, decoder)
   decoder.previewEnabled = false
   try decoder.load(URL(fileURLWithPath: "Murmur.app/Contents/Resources"))
-  try decoder.begin()
+  try decoder.begin(beam: 8, threads: 2, title: "Speech", nearby: "Americans", hints: "Kennedy")
   try capture.prepare(file.processingFormat)
   let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4800)!
   var updates = 0

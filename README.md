@@ -1,6 +1,6 @@
 # Murmur
 
-Hold **Fn**, speak, and release to paste into the app you're using. Murmur transcribes English on your Mac with [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). You can optionally use your ChatGPT plan to clean up punctuation, filler words and self-corrections.
+Hold **Fn**, speak, and release to paste into the app you're using. Murmur transcribes English on your Mac with [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). Connect your ChatGPT plan to clean up punctuation, filler words and self-corrections.
 
 <p align="center">
   <img src="Design/Murmur.jpg" alt="Murmur — Hold fn to talk. Release to paste." width="640">
@@ -30,16 +30,23 @@ The first build downloads the native library, TinyASR model and voice detector f
 | Hands-free | Tap Fn twice to start, once to finish |
 | Cancel recording without saving | Esc |
 | Skip proofreading and use the original | Tap Fn during cleanup |
+| Paste last transcript in another app | ⌃⌥⌘V |
 | Search history | ⌘F |
 | Settings | ⌘, |
 
-The **Dictate** button records to History. For dictation in other apps, Murmur checks focus before posting ⌘V and tries to restore the clipboard after one second. If the target changes or paste fails, copy the transcript from History. Clipboard managers can retain temporary text. Avoid dictating secrets.
+The **Dictate** button records to History. For dictation in other apps, Murmur checks focus and tries direct insertion. When using ⌘V as a fallback, it tries to restore the clipboard after one second. If the target changes or paste fails, copy the transcript from History. Clipboard managers can retain temporary text. Avoid dictating secrets.
 
-## Optional ChatGPT cleanup
+## Vocabulary and History
 
-In Settings, choose **Continue with ChatGPT**, authorize plan usage, pick an available model and enable cleanup. You need an [eligible ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source). Requests count toward your plan limits.
+Add names or paste one phrase per line in **Vocabulary**. Click an entry to edit it. Up to 32 preferred terms go to TinyASR, prioritizing context matches. ChatGPT gets up to 100 entries including aliases such as Marmer → Murmur. Entries have an 80-character limit. In History, use the pencil to edit text or select a phrase to save to Vocabulary. The menu can reprocess the original with ChatGPT for review before saving.
 
-- **Spelling dictionary** lets you add names or aliases such as `Marmer → Murmur`.
+**Settings → Advanced** tunes beam width (1–16) and CPU threads for the next recording. Defaults are 4 and 1.
+
+## ChatGPT cleanup
+
+In Settings, choose **Continue with ChatGPT**, authorize plan usage, and pick an available model. Connecting enables cleanup. You need an [eligible ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source). Requests count toward your plan limits.
+
+- **Use writing context** adapts recognition and writing style to the active app and input. It is on by default. With ChatGPT enabled, the app name, window title and limited text around the selection also go to OpenAI.
 - **Instant replies** skips cleanup for five words or fewer.
 - **Copy original** recovers the unedited text. Transcript details show the prompt, response, timings and reported token use.
 
@@ -47,7 +54,7 @@ Audio stays in memory. Cleanup sends the finished transcript and dictionary to O
 
 ## How it works
 
-[AVAudioEngine](Sources/Audio.swift) streams microphone audio to a single-threaded English decoder. [Murmur](Sources/App.swift) finishes decoding on release, optionally sends the text for [proofreading](Sources/ChatGPT.swift), then attempts to [paste](Sources/Insert.swift) and saves the result to [History](Sources/Core.swift).
+[AVAudioEngine](Sources/Audio.swift) streams microphone audio to a configurable English decoder. [Murmur](Sources/App.swift) finishes decoding on release, optionally sends the text for [proofreading](Sources/ChatGPT.swift), then attempts to [paste](Sources/Insert.swift) and saves the result to [History](Sources/Core.swift).
 
 ## Development
 
