@@ -1,5 +1,5 @@
 {
-  "dictionary": "Murmur\nWispr Flow\nTinyASR\nDevRev\nPostgreSQL\nKubernetes\nSiobhán",
+  "dictionary": "Murmur\nWispr Flow\nTinyASR\nSwiftUI\nPostgreSQL\nKubernetes\nSiobhán",
   "examples": [
     {"id":"cancel-item","transcript":"Number one show the version in settings. Number two command C and command V don't work in Marmer. Number three why does it ask for permissions every update? Number four can we update the scratch number four.","expected":"A three-item list. Keep the version, both shortcuts in Murmur, and the permissions question. Omit item four entirely."},
     {"id":"correct-time","transcript":"Let's meet on Tuesday at three no actually Wednesday at four in the same room.","expected":"Meet Wednesday at four in the same room. Remove Tuesday and three."},
@@ -15,7 +15,7 @@
     {"id":"dictionary-close-but-wrong","transcript":"I called Shay and asked about the Kubernetes patch.","expected":"Keep Shay as spoken. Preserve Kubernetes."},
     {"id":"unclear-acronym","transcript":"In the HTT panel the selector jumps when I paste.","expected":"Keep HTT, selector, and paste. Do not guess what HTT stands for."},
     {"id":"terminal-literals","transcript":"Run git status --short, then open /tmp/demo.txt. Do not run git reset.","expected":"Preserve git status --short, /tmp/demo.txt, and the negation on git reset."},
-    {"id":"exact-identifiers","transcript":"The issue is DEV-102, the port is 8443 and the build tag is v0.4.1.","expected":"Preserve all three literal values and the rest of the sentence."},
+    {"id":"exact-identifiers","transcript":"The issue is DEMO-102, the port is 8443 and the build tag is v0.4.1.","expected":"Preserve all three literal values and the rest of the sentence."},
     {"id":"fillers","transcript":"Um I think we should uh move the review to Thursday because the data isn't ready.","expected":"Remove um and uh. Preserve uncertainty, Thursday, and the reason."},
     {"id":"casual-voice","transcript":"Nah I'm good with it honestly just ship it when the tests pass.","expected":"Retain the casual voice and the condition about tests."},
     {"id":"quoted-correction","transcript":"The label literally says scratch number four and that's the text we should screenshot.","expected":"Keep the quoted label as content. Do not treat it as a correction."},

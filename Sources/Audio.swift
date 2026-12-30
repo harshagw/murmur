@@ -34,7 +34,7 @@ final class Decoder {
     try transcript.accept(
       Data(
         bytesNoCopy: UnsafeMutableRawPointer(mutating: json), count: strlen(json),
-        deallocator: .none))
+        deallocator: .none), preview: previewEnabled)
   }
   func push(_ pcm: UnsafePointer<Float>, _ count: Int) throws -> String {
     try read(tinyasr_session_push(session, pcm, count))
@@ -160,10 +160,8 @@ final class Capture {
     lock.lock()
     open = false
     lock.unlock()
-    if tapped {
-      engine.inputNode.removeTap(onBus: 0)
-      engine.stop()
-    }
+    // All accepted buffers are queued. Decode the tail during hardware teardown.
+    // Completion returns to the main queue after stop() has returned.
     queue.async {
       let result = Result<String, Error> {
         defer { self.decoder.discard() }
@@ -173,6 +171,10 @@ final class Capture {
         return try self.decoder.finish()
       }
       DispatchQueue.main.async { completion(result) }
+    }
+    if tapped {
+      engine.inputNode.removeTap(onBus: 0)
+      engine.stop()
     }
   }
 }

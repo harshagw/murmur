@@ -1,24 +1,71 @@
 # Murmur
 
-Local English dictation for Apple Silicon, macOS 14 or newer. Open Murmur.app. The app is ad-hoc signed for local use. No network connection, Rust installation, API key or additional model download is required to run the built app.
+Hold **Fn**, speak, and release to paste into the app you're using. Murmur transcribes English on your Mac with [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). You can optionally use your ChatGPT plan to clean up punctuation, filler words and self-corrections.
 
-## First run
+<p align="center">
+  <img src="Design/Murmur.jpg" alt="Murmur — Hold fn to talk. Release to paste." width="640">
+</p>
 
-1. Grant Microphone and Accessibility in the setup window. If Murmur is absent from the Accessibility list, use the plus button to select Murmur.app. Reopen the app after granting access if needed.
-2. In System Settings → Keyboard, set Press Globe key to Do Nothing. Murmur uses passive AppKit monitors and never rewrites your keyboard preferences. Disable other Fn dictation shortcuts.
-3. Hold Fn for 180 ms to start talking. Release it to finish. For hands-free, tap Fn twice (up to 460 ms between taps), release, speak, then tap Fn once to finish. Esc cancels without saving.
-4. Open Settings from the gear button or press ⌘,. The Fn shortcut row shows the most recent gesture detected. The live preview is optional and off by default.
-5. The Dictate button records directly into History. With the cursor in another app, use Fn and Murmur will try to insert into the focused input at finish. Without a focused input the transcript is silently saved.
+## Build and run
 
-Murmur checks the focused app and field again before insertion. Direct Accessibility insertion is preferred. The fallback posts Command-V and restores supported clipboard data after 450 ms if unchanged. Apps can ignore the shortcut and clipboard managers may retain temporary text. Unsupported fields and complex clipboard contents can result in history-only output. Detected secure inputs are blocked, but avoid dictating secrets.
+You'll need an Apple Silicon Mac running macOS 14 or later and the Xcode Command Line Tools. If needed, run `xcode-select --install` first.
 
-Audio is processed in memory. Local transcripts, source app names, timestamps and durations remain until deleted in ~/Library/Application Support/Murmur/history.sqlite. The file has no app-level encryption. No analytics or online speech service. The bundled English/Russian/Ukrainian pack runs with the language fixed to en.
+From the repository folder, run
+
+```sh
+./Build.command
+```
+
+The first build downloads the native library, TinyASR model and voice detector from GitHub and verifies them against [SHA256SUMS](SHA256SUMS). It builds and opens `Murmur.app` in this folder. After that, dictation works offline without an API key or account.
+
+1. Grant **Microphone** and **Accessibility** access. If the app is missing in Accessibility, add the copy you just built.
+2. In **System Settings → Keyboard**, set the Globe key action to **Do Nothing**. Disable any other double-Fn shortcut.
+3. Click a text field and hold **Fn** to speak. Open Murmur from the menu bar to search, copy or delete previous dictations.
+
+## Shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Push to talk | Hold Fn, release to finish |
+| Hands-free | Tap Fn twice to start, once to finish |
+| Cancel recording without saving | Esc |
+| Skip proofreading and use the original | Tap Fn during cleanup |
+| Search history | ⌘F |
+| Settings | ⌘, |
+
+The **Dictate** button records to History. For dictation in other apps, Murmur checks focus before posting ⌘V and tries to restore the clipboard after one second. If the target changes or paste fails, copy the transcript from History. Clipboard managers can retain temporary text. Avoid dictating secrets.
 
 ## Optional ChatGPT cleanup
 
-In Murmur Settings, choose Continue with ChatGPT, select a model your account offers, then enable cleanup. Murmur sends the finished transcript to OpenAI and uses your ChatGPT plan allowance. Audio stays on your Mac. Entries in the optional spelling dictionary are sent with the transcript. If the request fails or takes too long, Murmur uses the original transcript.
+In Settings, choose **Continue with ChatGPT**, authorize plan usage, pick an available model and enable cleanup. You need an [eligible ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source). Requests count toward your plan limits.
 
-## Evaluate the cleanup prompt
+- **Spelling dictionary** lets you add names or aliases such as `Marmer → Murmur`.
+- **Instant replies** skips cleanup for five words or fewer.
+- **Copy original** recovers the unedited text. Transcript details show the prompt, response, timings and reported token use.
+
+Audio stays in memory. Cleanup sends the finished transcript and dictionary to OpenAI. History includes original text and cleanup details in a local SQLite database without app-level encryption. Read the [privacy notice](PRIVACY.md) before connecting.
+
+## How it works
+
+[AVAudioEngine](Sources/Audio.swift) streams microphone audio to a single-threaded English decoder. [Murmur](Sources/App.swift) finishes decoding on release, optionally sends the text for [proofreading](Sources/ChatGPT.swift), then attempts to [paste](Sources/Insert.swift) and saves the result to [History](Sources/Core.swift).
+
+## Development
+
+Quit the running app before replacing it. Use `./Build.command --no-launch` to build without opening the app or `./Build.command --stage` to create a separate copy in Release. Builds are ad-hoc signed by default. Set `MURMUR_SIGN_IDENTITY` to a local signing identity to reuse it. If macOS stops recognizing Accessibility permission, remove the old entry and add the new app.
+
+Run `./test.sh` after building. To include the audio pipeline test, put the [JFK sample](https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav) at `.cache/sample.wav`.
+
+### Measure local performance
+
+```sh
+./benchmark.sh path/to/mono-16k.wav 1
+```
+
+One Apple Silicon run with the 11-second JFK sample processed audio at **7.7× real time** with **20.2 ms** median finalization over five passes. Peak resident memory for the benchmark process was **198 MiB**. These figures exclude microphone startup, the app UI, ChatGPT and paste. Results vary by recording and hardware.
+
+<details>
+<summary>Evaluate the optional ChatGPT prompt</summary>
+
 
 With a current ChatGPT sign-in in Murmur, run this from the repository in Terminal:
 
@@ -36,10 +83,10 @@ Murmur.app/Contents/MacOS/Murmur --evaluate-cleanup gpt-6-luna Prompts/cleanup.t
 
 This runs the baseline, baseline with reasoning effort set to `none`, and short prompt with default effort. It sends one request at a time in rotating order and records response-header time, first-text time, total request time, and OpenAI's token usage and reported reasoning effort when available.
 
-## Development
+</details>
 
-- Run ./test.sh after building for gesture, focus, history and compilation checks. With .cache/sample.wav present it also exercises stereo audio through the capture pool, resampling and TinyASR.
-- Quit Murmur before rebuilding. ./Build.command --no-launch builds and signs with Apple command line tools. The first clean build retrieves three pinned artifacts and verifies SHA256SUMS. Cached builds work offline. Rebuilding may require reauthorizing Accessibility.
-- ./benchmark.sh path/to/mono-16k.wav 1 runs five streaming passes on a local 16 kHz mono WAV. The default sample in this workspace is [whisper.cpp's JFK recording](https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav). The final argument selects the thread count. RSS includes the CLI and audio buffer. Finalization excludes mic startup, UI and insertion.
-- TinyASR C API and models come from [upstream](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84). The native static archive is from [TinyASRSwift](https://github.com/cayde-6/TinyASRSwift/tree/184239067f25fedb0a1b0f855debcf0c08d1d073). See Notices for licensing.
-- To reuse a local Apple development signing identity across builds, set MURMUR_SIGN_IDENTITY to its certificate name before running Build.command. The default remains ad-hoc. After a rebuild, if the Accessibility toggle is on but the app has no access, remove its old entry and add the current app with the plus button.
+## License
+
+Murmur's original code is available under the [MIT License](LICENSE). The speech models, native library and other dependencies retain their [third-party licenses and notices](Notices/README.md).
+
+Murmur is an independent project and is not affiliated with Telegram or OpenAI.

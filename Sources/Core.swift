@@ -59,6 +59,11 @@ struct Transcript {
     let text: String
     let join: Bool?
   }
+  // When preview is hidden, leave the partial word arrays undecoded.
+  struct FinalEvent: Decodable {
+    let type: String
+    let words: [Word]?
+  }
   struct Event: Decodable {
     let type: String
     let words, open, tail: [Word]?
@@ -72,7 +77,16 @@ struct Transcript {
       text += word.text
     }
   }
-  mutating func accept(_ data: Data) throws {
+  mutating func accept(_ data: Data, preview: Bool = true) throws {
+    if !preview {
+      draft = ""
+      for e in try decoder.decode([FinalEvent].self, from: data)
+        where e.type == "replace" || e.type == "commit" {
+        if e.type == "replace" { final = "" }
+        append(e.words, to: &final)
+      }
+      return
+    }
     for e in try decoder.decode([Event].self, from: data) {
       switch e.type {
       case "replace", "commit":
@@ -90,6 +104,12 @@ struct Transcript {
   var preview: String {
     String((String(final.suffix(120)) + " " + draft).suffix(120)).trimmingCharacters(
       in: .whitespaces)
+  }
+}
+
+enum CleanupPolicy {
+  static func isShortReply(_ text: String) -> Bool {
+    text.split(maxSplits: 5, whereSeparator: { $0.isWhitespace }).count <= 5
   }
 }
 

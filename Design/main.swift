@@ -1,5 +1,22 @@
 import AVFoundation
 import SwiftUI
+import ServiceManagement
+
+// Inert settings for the preview. Never open the real account or Keychain.
+final class ChatGPT: ObservableObject {
+  struct Model { let slug, display_name: String }
+  let account: String? = "Sample account"
+  let models = [Model(slug: "demo", display_name: "Sample model")]
+  @Published var model = "demo"
+  @Published var dictionary = ""
+  @Published var enabled = true
+  @Published var instantReplies = false
+  let busy = false, signInPending = false, status = ""
+  func reloadModels() {}
+  func connect() {}
+  func disconnect() {}
+  func cancelSignIn() {}
+}
 
 // A disposable layout harness. No listeners, real history, model or microphone access.
 final class Murmur: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
@@ -7,6 +24,15 @@ final class Murmur: NSObject, ObservableObject, NSApplicationDelegate, NSWindowD
   @Published var phase = Phase.idle
   @Published var showPreview = false
   let signal = Signal()
+  let chatGPT = ChatGPT()
+  static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+  static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+  let loginUpdating = false, loginMessage: String? = nil
+  let loginStatus = SMAppService.Status.notRegistered
+  @Published var loginRegistered = false
+  func refreshLoginStatus() {}
+  func setLaunchAtLogin(_ enabled: Bool) { loginRegistered = enabled }
+  var formatting: Bool { phase == .finishing }
   let ready = true, shortcutReady = true, trusted = true
   var message = "", rescue = "", lastGesture = "Waiting for Fn"
   var mic = AVAuthorizationStatus.authorized
@@ -88,11 +114,23 @@ final class Murmur: NSObject, ObservableObject, NSApplicationDelegate, NSWindowD
         self.hud.meter("", level, i * 8 / 100)
         if i == 130 { self.toggle() }
       }
+    } else if phase == .listening {
+      timer?.invalidate()
+      signal.rest()
+      phase = .finishing
+      hud.formatting()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        guard self.formatting else { return }
+        self.hud.receiving()
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        if self.formatting { self.toggle() }
+      }
     } else {
       timer?.invalidate()
       phase = .idle
       signal.rest()
-      hud.hide()
+      hud.saved()
     }
   }
 }

@@ -19,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 dest="$work/Murmur.app/Contents"
 mkdir -p "$dest/MacOS" "$dest/Resources"
 cp Info.plist "$dest"
-cp Murmur.icns Prompts/cleanup.txt "$dest/Resources/"
+cp LICENSE PRIVACY.md Murmur.icns Prompts/cleanup.txt "$dest/Resources/"
 cp -R Notices "$dest/Resources/"
 gzip -dc .cache/en-ru-uk.tzf.gz > "$dest/Resources/english.tzf"
 gzip -dc .cache/silero_vad.onnx.gz > "$dest/Resources/silero_vad.onnx"

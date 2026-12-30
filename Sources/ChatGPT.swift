@@ -69,6 +69,9 @@ final class ChatGPT: ObservableObject {
   @Published var enabled = UserDefaults.standard.bool(forKey: "chatGPTCleanup") {
     didSet { UserDefaults.standard.set(enabled, forKey: "chatGPTCleanup") }
   }
+  @Published var instantReplies = UserDefaults.standard.bool(forKey: "instantReplies") {
+    didSet { UserDefaults.standard.set(instantReplies, forKey: "instantReplies") }
+  }
   @Published var dictionary = UserDefaults.standard.string(forKey: "chatGPTDictionary") ?? "" {
     didSet { UserDefaults.standard.set(dictionary, forKey: "chatGPTDictionary") }
   }
@@ -212,9 +215,16 @@ final class ChatGPT: ObservableObject {
     account = identity.email ?? "ChatGPT"
   }
 
+  // Let the first cleanup reuse the connection opened for model discovery.
+  private func modelData(token: String) async throws -> Data {
+    var request = Self.request("/models", token: token)
+    request.timeoutInterval = 12
+    return try await Self.read(request, via: cleanupSession)
+  }
+
   private func fetchModels() async throws {
     guard let token = try await currentToken() else { throw Failure.permission }
-    let data = try await Self.read(Self.request("/models", token: token), via: session)
+    let data = try await modelData(token: token)
     let choices = try JSONDecoder().decode(Catalog.self, from: data).models.filter {
       $0.visibility == "list" && !$0.slug.isEmpty
     }
@@ -265,7 +275,7 @@ final class ChatGPT: ObservableObject {
     guard let registration, let token = registration.access,
       registration.expires.timeIntervalSinceNow > 180
     else { return false }
-    let data = try await Self.read(Self.request("/models", token: token), via: session)
+    let data = try await modelData(token: token)
     return try JSONDecoder().decode(Catalog.self, from: data).models.contains {
       $0.slug == model && $0.visibility == "list"
     }
@@ -298,10 +308,16 @@ final class ChatGPT: ObservableObject {
     let response: Response?
   }
 
-  func clean(_ text: String, evaluation: Evaluation? = nil, onRequest: (CleanupDetails) -> Void = { _ in }) async
+  func clean(_ text: String, evaluation: Evaluation? = nil,
+    onRequest: (CleanupDetails) -> Void = { _ in }, onFirstText: () -> Void = {}
+  ) async
     -> (text: String, details: CleanupDetails?)
   {
     guard enabled || evaluation != nil else { return (text, nil) }
+    if evaluation == nil, instantReplies, CleanupPolicy.isShortReply(text) {
+      return (text, CleanupDetails(original: text, requestedModel: "",
+        outcome: "Instant reply. Used local transcription without sending a request."))
+    }
     var details = CleanupDetails(
       original: text, requestedModel: evaluation?.model ?? model, outcome: "")
     details.requestedEffort = evaluation?.effort
@@ -382,6 +398,7 @@ final class ChatGPT: ObservableObject {
           if let delta = event.delta, !delta.isEmpty {
             if details.firstTextMilliseconds == nil {
               details.firstTextMilliseconds = requestMilliseconds()
+              if !Task.isCancelled { onFirstText() }
             }
             output += delta
           }

@@ -5,7 +5,7 @@ import SwiftUI
 final class HUD: NSView {
   private var panel: NSPanel?
   private var label = ""
-  private enum Activity { case standard, formatting, microphone }
+  private enum Activity { case standard, formatting, microphone, saved }
   private var activity = Activity.standard
   private lazy var permissionButton: NSButton = {
     let button = NSButton(title: "", target: self, action: #selector(openMicrophoneAccess))
@@ -98,6 +98,7 @@ final class HUD: NSView {
       bar.backgroundColor = NSColor.white.cgColor
       bar.bounds.size.height = 3
     }
+    layer?.removeAnimation(forKey: "response")
     layer?.removeAnimation(forKey: "close")
     CATransaction.commit()
     if !panel.isVisible || fading {
@@ -136,7 +137,7 @@ final class HUD: NSView {
     }
   }
   func formatting() {
-    show("Formatting transcript")
+    show("Proofreading…")
     activity = .formatting
     let heights: [CGFloat] = [7, 13, 20, 13, 7]
     CATransaction.begin()
@@ -166,6 +167,24 @@ final class HUD: NSView {
     needsDisplay = true
   }
 
+  func receiving() {
+    guard activity == .formatting else { return }
+    label = "Receiving edits…"
+    needsDisplay = true
+    if !reduce {
+      let transition = CATransition()
+      transition.type = .fade
+      transition.duration = 0.15
+      layer?.add(transition, forKey: "response")
+    }
+  }
+
+  func saved() {
+    show("Saved to History")
+    activity = .saved
+    scheduleDismissal(after: 1.25)
+  }
+
   func microphoneAccess(buttonTitle: String, action: @escaping () -> Void) {
     show("Microphone access is off")
     activity = .microphone
@@ -189,17 +208,11 @@ final class HUD: NSView {
     permissionButton.isHidden = true
     panel.ignoresMouseEvents = true
     microphoneAction = nil
-    if activity == .formatting {
-      for bar in bars {
-        bar.removeAnimation(forKey: "formatting")
-        bar.isHidden = true
-      }
-    }
-    activity = .standard
-    elapsed = nil
-    label = ""
-    needsDisplay = true
+    // Keep the final frame intact during the fade instead of flashing an empty pill.
+    for bar in bars { bar.removeAnimation(forKey: "formatting") }
     if reduce {
+      label = ""
+      elapsed = nil
       panel.orderOut(nil)
       return
     }
@@ -216,6 +229,8 @@ final class HUD: NSView {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
       guard let self, self.generation == ticket else { return }
       panel.orderOut(nil)
+      self.label = ""
+      self.elapsed = nil
       self.fading = false
     }
   }
@@ -239,6 +254,7 @@ final class HUD: NSView {
     let width: CGFloat
     let height: CGFloat
     switch activity {
+    case .saved: (width, height) = (174, 40)
     case .microphone: (width, height) = (368, 58)
     case .formatting: (width, height) = (252, 58)
     case .standard:
@@ -269,7 +285,7 @@ final class HUD: NSView {
           .foregroundColor: NSColor.white, .paragraphStyle: style,
         ])
     }
-    if activity != .standard {
+    if activity == .formatting || activity == .microphone {
       let x: CGFloat = activity == .formatting ? 128 : 57
       if activity == .microphone {
         microphoneIcon?.draw(in: NSRect(x: 28, y: 28, width: 17, height: 17))
@@ -285,6 +301,13 @@ final class HUD: NSView {
       return
     }
     guard let elapsed else {
+      if activity == .saved {
+        NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
+          .withSymbolConfiguration(.init(paletteColors: [Studio.meter]))?
+          .draw(in: NSRect(x: rect.minX + 16, y: 19, width: 16, height: 16))
+        line(label, rect.insetBy(dx: 12, dy: 11).offsetBy(dx: 11, dy: 0))
+        return
+      }
       line(label, rect.insetBy(dx: 12, dy: 11))
       return
     }
@@ -313,6 +336,7 @@ struct Library: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   @State private var settings = false
   @State private var query = ""
+  @State private var loadedQuery: String?
   @State private var rows: [Record] = []
   @State private var more = false
   @State private var confirm = false
@@ -335,6 +359,7 @@ struct Library: View {
       ? "Private English dictation" : "\(total.count.formatted()) \(unit) lasting \(time)"
   }
   private func reload(append: Bool = false) {
+    loadedQuery = query
     let page = app.history?.page(query, before: append ? rows.last?.id ?? .max : .max) ?? []
     more = page.count == 40
     rows = append ? rows + page : page
@@ -392,13 +417,13 @@ struct Library: View {
         reload()
       }
       .onChange(of: app.revision) {
-        query = ""
         totals()
         reload()
       }
       .onChange(of: app.ready) { if $1 && app.shortcutReady { settings = false } }
       .task(id: query) {
-        try? await Task.sleep(for: .milliseconds(100))
+        guard loadedQuery != query else { return }
+        if !query.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
         if !Task.isCancelled { reload() }
       }
       .alert("Delete all transcripts?", isPresented: $confirm) {
@@ -427,6 +452,12 @@ struct Library: View {
         Divider().frame(height: 14).padding(.horizontal, 8)
         key("esc")
         Text("Cancel")
+      } else if app.formatting {
+        Image(systemName: "text.badge.checkmark").foregroundStyle(scheme == .dark ? Studio.live : Studio.liveInk)
+        Text("Proofreading…")
+        Divider().frame(height: 14).padding(.horizontal, 8)
+        key("fn")
+        Text("Use original")
       } else if app.phase != .idle {
         Text(app.phase == .finishing ? "Finishing…" : app.message)
       } else {
@@ -439,15 +470,19 @@ struct Library: View {
         if setupNeeded { navigate(true) } else { app.toggle() }
       } label: {
         Label(
-          setupNeeded ? "Finish setup" : recording ? "Finish" : "Dictate",
-          systemImage: recording ? "stop.fill" : "mic.fill"
+          setupNeeded ? "Finish setup" : app.formatting ? "Use original" : recording ? "Finish" : "Dictate",
+          systemImage: app.formatting ? "forward.end.fill" : recording ? "stop.fill" : "mic.fill"
         )
         .font(Studio.label).padding(.horizontal, 15).frame(height: 34)
         .foregroundStyle(scheme == .dark ? Studio.graphite : Studio.cream)
         .background(
           recording ? Studio.live : scheme == .dark ? Studio.cream : Studio.graphite,
           in: RoundedRectangle(cornerRadius: 10))
-      }.buttonStyle(Press()).help(recording ? "Finish dictation" : "Dictate to History")
+      }.buttonStyle(Press())
+        .disabled(!setupNeeded && !app.formatting && app.phase != .listening && app.phase != .idle)
+        .help(setupNeeded ? "Finish setup" : app.formatting ? "Skip proofreading" :
+          recording ? "Finish dictation" : "Dictate to History")
+        .animation(reduced ? nil : Studio.ease, value: app.formatting)
     }.font(Studio.meta).foregroundStyle(.secondary)
       .padding(.horizontal, Studio.inset).frame(height: 63)
       .overlay(alignment: .top) { Divider() }
@@ -465,16 +500,19 @@ struct Library: View {
         HStack(spacing: 7) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("Search history", text: $query).textFieldStyle(.plain).focused($searching)
+            .onExitCommand {
+              if query.isEmpty { searching = false } else { query = "" }
+            }
           if !query.isEmpty {
             Button {
               query = ""
             } label: {
               Image(systemName: "xmark.circle.fill")
             }.buttonStyle(.plain)
-          } else {
-            Button("⌘F") { searching = true }.buttonStyle(.plain).foregroundStyle(.secondary)
-              .font(Studio.key).keyboardShortcut("f", modifiers: .command)
           }
+          Button("⌘F") { searching = true }.buttonStyle(.plain).foregroundStyle(.secondary)
+            .font(Studio.key).keyboardShortcut("f", modifiers: .command)
+            .frame(width: query.isEmpty ? 22 : 0).clipped().opacity(query.isEmpty ? 1 : 0)
         }.padding(.horizontal, 10).frame(width: 185, height: 30)
           .background(Color.primary.opacity(0.052), in: RoundedRectangle(cornerRadius: 8))
           .overlay(
@@ -487,6 +525,10 @@ struct Library: View {
           .frame(maxHeight: .infinity)
       } else if rows.isEmpty {
         VStack(spacing: 8) {
+          Image(systemName: query.isEmpty ? "waveform" : "magnifyingglass")
+            .font(.system(size: 29, weight: .medium))
+            .foregroundStyle(scheme == .dark ? Studio.live : Studio.liveInk)
+            .padding(.bottom, 6)
           Text(query.isEmpty ? "No dictations yet" : "No results").font(Studio.label)
           Text(
             query.isEmpty
@@ -514,7 +556,7 @@ struct Library: View {
                 }
               }
             }
-            if more { Button("Load earlier") { reload(append: true) }.padding() }
+            if more { Button("Load earlier") { reload(append: true) }.disabled(loadedQuery != query).padding() }
           }.padding(.horizontal, Studio.inset - 11).padding(.bottom, 14)
         }
       }
@@ -579,13 +621,19 @@ struct Library: View {
             key("fn")
           }
           HStack {
-            Text("Hands-free")
+            Text("Start hands-free dictation")
             Spacer()
             Text("Double-tap")
             key("fn")
           }
           HStack {
-            Text("Cancel")
+            Text("Finish hands-free dictation")
+            Spacer()
+            Text("Tap")
+            key("fn")
+          }
+          HStack {
+            Text("Cancel recording")
             Spacer()
             key("esc")
           }
@@ -636,7 +684,7 @@ struct Library: View {
         HStack {
           VStack(alignment: .leading, spacing: 5) {
             Text(summary).font(Studio.label)
-            Text("Only text is saved on this Mac.").font(Studio.meta).foregroundStyle(.secondary)
+            Text("History stays on this Mac until you delete it.").font(Studio.meta).foregroundStyle(.secondary)
           }
           Spacer()
           Button("Clear history…", role: .destructive) { confirm = true }
@@ -652,8 +700,12 @@ private struct ChatGPTSettings: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Transcript cleanup").font(Studio.label)
-      Text("Send finished transcripts to OpenAI for light proofreading using your ChatGPT plan.")
+      Text("When cleanup is on, Murmur sends finished transcripts and dictionary entries to OpenAI using your ChatGPT plan. Audio stays on your Mac.")
         .font(Studio.meta).foregroundStyle(.secondary)
+      if let notice = Bundle.main.url(forResource: "PRIVACY", withExtension: "md") {
+        Button("Read privacy notice") { NSWorkspace.shared.open(notice) }
+          .buttonStyle(.link).font(Studio.meta)
+      }
       if let account = chatGPT.account {
         Text(account).font(Studio.meta).foregroundStyle(.secondary)
         if !chatGPT.models.isEmpty {
@@ -664,6 +716,16 @@ private struct ChatGPTSettings: View {
           }
           Toggle("Clean up dictation with ChatGPT", isOn: $chatGPT.enabled)
             .toggleStyle(.switch)
+          if chatGPT.enabled {
+            Divider()
+            Toggle(isOn: $chatGPT.instantReplies) {
+              VStack(alignment: .leading, spacing: 3) {
+                Text("Instant replies")
+                Text("Use the local transcript for five words or fewer. Skips ChatGPT and spelling corrections.")
+                  .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              }
+            }.toggleStyle(.switch)
+          }
         }
         HStack {
           Button("Refresh models") { chatGPT.reloadModels() }
@@ -733,24 +795,28 @@ private struct TranscriptDetails: View {
               if let id = cleanup.responseID { field("Response ID", id) }
               if let error = cleanup.errorCode { field("Error code", error) }
             }
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Token usage").font(Studio.label)
-              if let usage = cleanup.usage {
-                if let input = usage.input_tokens { field("Input", input.formatted()) }
-                if let output = usage.output_tokens { field("Output", output.formatted()) }
-                if let total = usage.total_tokens { field("Total", total.formatted()) }
-                if let cached = usage.input_tokens_details?.cached_tokens {
-                  field("Cached input", cached.formatted())
+            if !cleanup.requestedModel.isEmpty {
+              VStack(alignment: .leading, spacing: 6) {
+                Text("Token usage").font(Studio.label)
+                if let usage = cleanup.usage {
+                  if let input = usage.input_tokens { field("Input", input.formatted()) }
+                  if let output = usage.output_tokens { field("Output", output.formatted()) }
+                  if let total = usage.total_tokens { field("Total", total.formatted()) }
+                  if let cached = usage.input_tokens_details?.cached_tokens {
+                    field("Cached input", cached.formatted())
+                  }
+                  if let reasoning = usage.output_tokens_details?.reasoning_tokens {
+                    field("Reasoning", reasoning.formatted())
+                  }
+                } else {
+                  Text("OpenAI didn’t report token usage.").foregroundStyle(.secondary)
                 }
-                if let reasoning = usage.output_tokens_details?.reasoning_tokens {
-                  field("Reasoning", reasoning.formatted())
-                }
-              } else {
-                Text("OpenAI didn’t report token usage.").foregroundStyle(.secondary)
               }
+              section("Original transcript", cleanup.original)
+              section("ChatGPT response", cleanup.returnedText ?? "No response text received.")
+            } else {
+              section("Local transcript", cleanup.original)
             }
-            section("Original transcript", cleanup.original)
-            section("ChatGPT response", cleanup.returnedText ?? "No response text received.")
             if let prompt = cleanup.prompt { section("Cleanup prompt", prompt) }
           } else {
             Text("No cleanup details were recorded for this dictation.").foregroundStyle(.secondary)
@@ -790,29 +856,43 @@ private struct Entry: View {
   }
   @FocusState private var focused: Bool
   @State private var icon: NSImage?
+  @ViewBuilder private var commands: some View {
+    Button("Copy transcript") {
+      Clipboard.copy(row.text)
+      copied = true
+    }
+    Button("Copy original") {
+      Clipboard.copy(loadCleanup()?.original ?? row.text)
+      copied = true
+    }
+    Button("Transcript details…", action: openDetails)
+    Divider()
+    Button("Delete…", role: .destructive) { ask = true }
+  }
+
   private var actions: some View {
     HStack(spacing: 2) {
-      if copied { Text("Copied").font(Studio.meta) }
+      if copied {
+        Text("Copied").font(Studio.meta).transition(.opacity)
+      } else if hovered {
+        Text(String(format: "%d:%02d", row.duration / 60, row.duration % 60))
+          .monospacedDigit().font(Studio.meta)
+      }
       Button {
         Clipboard.copy(row.text)
         copied = true
       } label: {
-        Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: 29, height: 28)
+        Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
+          .foregroundStyle(copied ? Color.accentColor : Color.secondary)
+          .symbolEffect(.bounce, options: .nonRepeating, value: copied && !reduced)
+          .frame(width: 29, height: 28)
       }.buttonStyle(Press()).help("Copy").accessibilityLabel("Copy transcript")
         .task(id: copied) {
           guard copied else { return }
           try? await Task.sleep(for: .seconds(1.3))
           if !Task.isCancelled { copied = false }
         }
-      Menu {
-        Button("Copy transcript") {
-          Clipboard.copy(row.text)
-          copied = true
-        }
-        Button("Transcript details…", action: openDetails)
-        Divider()
-        Button("Delete…", role: .destructive) { ask = true }
-      } label: {
+      Menu { commands } label: {
         Image(systemName: "ellipsis").frame(width: 25, height: 28)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More actions")
@@ -820,6 +900,7 @@ private struct Entry: View {
       hovered || focused || copied ? 1 : 0.001
     )
     .animation(reduced ? nil : Studio.ease, value: hovered)
+    .animation(reduced ? nil : Studio.ease, value: copied)
   }
   var body: some View {
     HStack(alignment: .top, spacing: 13) {
@@ -850,14 +931,7 @@ private struct Entry: View {
       .onHover { hovered = $0 }
       .onAppear { icon = AppIcons.icon(row.app) }
       .help("\(row.duration) seconds")
-      .contextMenu {
-        Button("Copy transcript") {
-          Clipboard.copy(row.text)
-          copied = true
-        }
-        Button("Transcript details…", action: openDetails)
-        Button("Delete…", role: .destructive) { ask = true }
-      }
+      .contextMenu { commands }
       .sheet(isPresented: $showDetails) { TranscriptDetails(row: row, cleanup: cleanup) }
       .alert("Delete this transcript?", isPresented: $ask) {
         Button("Delete", role: .destructive, action: remove)

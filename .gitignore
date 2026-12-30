@@ -2,3 +2,13 @@
 Murmur.app/
 .DS_Store
 Release/
+.env
+.env.*
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.jsonl
+*.mov
+*.mp4
+*.wav
+*.aiff

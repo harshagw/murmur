@@ -42,6 +42,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var capture: Capture?
   private var started = 0.0
   private var pending: Taps.Action?
+  @Published private(set) var formatting = false
   private var skipFormatting: (() -> Void)?
   private var origin: NSRunningApplication?
   @Published private(set) var loginStatus = SMAppService.mainApp.status
@@ -176,7 +177,9 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     }
   }
   @objc func toggle() {
-    if phase == .listening {
+    if formatting {
+      skipFormatting?()
+    } else if phase == .listening {
       end(cancel: false)
     } else if phase == .idle {
       shortcut.lock()
@@ -312,12 +315,16 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     var requestedCleanup: CleanupDetails?
     var requestStart: TimeInterval?
     let task = Task { @MainActor in
-      var cleaned = await self.chatGPT.clean(text) { details in
+      var cleaned = await self.chatGPT.clean(text, onRequest: { details in
         requestedCleanup = details
         requestStart = self.now
         self.shortcut.lock()
+        self.formatting = true
+        self.refreshMenu()
         self.hud.formatting()
-      }
+      }, onFirstText: {
+        self.hud.receiving()
+      })
       guard !Task.isCancelled else { return }
       self.skipFormatting = nil
       cleaned.details?.finalizationMilliseconds = finalization
@@ -342,12 +349,14 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private func finish(_ text: String, app: String, duration: Int, cleanup: CleanupDetails?,
     destination: Destination?
   ) {
+    // Post the paste before encoding diagnostics or waiting for SQLite to sync.
+    let posted = destination?.insert(text) == true
+    if formatting { formatting = false }
     let saved = history?.add(text, app: app, duration: duration, cleanup: cleanup) == true
-    _ = destination?.insert(text)
     revision += 1
     phase = .idle
     if saved {
-      hud.hide()
+      if posted { hud.hide() } else { hud.saved() }
     } else {
       rescue = text
       show()
@@ -393,9 +402,9 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       item.target = self
       return item
     }
-    add(active ? "Finish & Paste    fn" : "Dictate    fn fn", #selector(toggle)).isEnabled =
-      active || phase == .idle
-    _ = add("Copy Last Transcript", #selector(copyLast))
+    let command = formatting ? "Use Original    fn" : active ? "Finish & Paste    fn" : "Dictate    fn fn"
+    add(command, #selector(toggle)).isEnabled = formatting || active || phase == .idle
+    add("Copy Last Transcript", #selector(copyLast)).isEnabled = phase == .idle
     _ = add("Open Murmur…", #selector(show), ",")
     menu.addItem(.separator())
     _ = add("Quit Murmur", #selector(quit), "q")

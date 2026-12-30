@@ -1,0 +1,4 @@
+# Preserve upstream licensing files and the native header byte for byte.
+Notices/** -text -whitespace
+Notices/ThirdParty/** linguist-vendored
+Sources/tinyasr.h -text -whitespace linguist-vendored
