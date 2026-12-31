@@ -88,12 +88,22 @@ print("PASS • focus rules for editable fields, unfocused windows, web pages an
 precondition(CleanupPolicy.isShortReply("  Yes,  I’ll be there.  "))
 precondition(CleanupPolicy.isShortReply("one two three four five"))
 precondition(!CleanupPolicy.isShortReply("one two three four five\nsix"))
+let terminal = WritingContext(app: "iTerm2")
+precondition(CleanupPolicy.spokenCommand("Get commit dash M.", in: terminal) == "git commit -m")
+precondition(CleanupPolicy.spokenCommand("git status two dashes short", in: terminal) == "git status --short")
+precondition(CleanupPolicy.spokenCommand("get diff double dash name only", in: terminal) == "git diff --name-only")
+for line in ["get a commitment before Friday", "get commit dash m quote change log end quote",
+             "get commit dash m\nthen open the file", "get commit dash m?", "git commit -m"] {
+  precondition(CleanupPolicy.spokenCommand(line, in: terminal) == nil)
+}
+precondition(CleanupPolicy.spokenCommand("get commit dash m", in: nil) == nil)
+precondition(CleanupPolicy.spokenCommand("get commit dash m", in: WritingContext(app: "Chrome", title: "Terminal")) == nil)
 var hidden = Transcript()
 try hidden.accept(Data(#"[{"type":"partial","open":[{"text":"Hi"}]},{"type":"commit","words":[{"text":"Hello"}]}]"#.utf8), preview: false)
 precondition(hidden.final == "Hello" && hidden.draft.isEmpty)
 try hidden.accept(Data(#"[{"type":"replace","words":[{"text":"Hi"},{"text":"!","join":true}]}]"#.utf8), preview: false)
 precondition(hidden.final == "Hi!")
-print("PASS • instant reply boundaries and hidden preview corrections")
+print("PASS • instant reply boundaries, local spoken commands, and hidden preview corrections")
 var t = Transcript()
 try t.accept(Data(#"[{"type":"partial","open":[{"text":"Hi"}],"tail":[{"text":"Sam"}]}]"#.utf8))
 precondition(t.preview == "Hi Sam" && t.final.isEmpty)

@@ -48,6 +48,7 @@ In Settings, choose **Continue with ChatGPT**, authorize plan usage, and pick an
 
 - **Use writing context** adapts recognition and writing style to the active app and input. It is on by default. With ChatGPT enabled, the app name, window title and limited text around the selection also go to OpenAI.
 - **Instant replies** skips cleanup for five words or fewer.
+- With cleanup and writing context enabled, native terminals format a few unambiguous spoken Git commands locally, before the instant-reply check. For example, “get commit dash m” becomes `git commit -m`.
 - **Copy original** recovers the unedited text. Transcript details show the prompt, response, timings and reported token use.
 
 Audio stays in memory. Cleanup sends the finished transcript and dictionary to OpenAI. History includes original text and cleanup details in a local SQLite database without app-level encryption. Read the [privacy notice](PRIVACY.md) before connecting.
@@ -58,7 +59,7 @@ Audio stays in memory. Cleanup sends the finished transcript and dictionary to O
 
 ## Development
 
-Quit the running app before replacing it. Use `./Build.command --no-launch` to build without opening the app or `./Build.command --stage` to create a separate copy in Release. Builds are ad-hoc signed by default. Set `MURMUR_SIGN_IDENTITY` to a local signing identity to reuse it. If macOS stops recognizing Accessibility permission, remove the old entry and add the new app.
+Quit the running app before replacing it. `make build` rebuilds and signs `Murmur.app` without launching it. Use `./Build.command --stage` to create a separate copy in Release. Builds are ad-hoc signed by default. Set `MURMUR_SIGN_IDENTITY` to a local signing identity to reuse it. If macOS stops recognizing Accessibility permission, remove the old entry and add the new app.
 
 Run `./test.sh` after building. To include the audio pipeline test, put the [JFK sample](https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav) at `.cache/sample.wav`.
 
@@ -70,27 +71,16 @@ Run `./test.sh` after building. To include the audio pipeline test, put the [JFK
 
 One Apple Silicon run with the 11-second JFK sample processed audio at **7.7× real time** with **20.2 ms** median finalization over five passes. Peak resident memory for the benchmark process was **198 MiB**. These figures exclude microphone startup, the app UI, ChatGPT and paste. Results vary by recording and hardware.
 
-<details>
-<summary>Evaluate the optional ChatGPT prompt</summary>
+### Evaluate the cleanup prompt
 
-
-With a current ChatGPT sign-in in Murmur, run this from the repository in Terminal:
+With a current Murmur sign-in, run one of these commands. `make eval` uses [the source prompt](Prompts/cleanup.txt) by default.
 
 ```sh
-Murmur.app/Contents/MacOS/Murmur --evaluate-cleanup gpt-6-luna Prompts/cleanup.txt Tests/cleanup-examples.json > .cache/luna-cleanup.jsonl
+make eval PROMPT_FILE=Prompts/cleanup.txt
+make eval PROMPT='Lightly proofread the dictation. Preserve the words and return only the edit.'
 ```
 
-The command sends the 20 examples using your ChatGPT plan and writes one JSON record per result. Edit the prompt or fixture and rerun to compare results without rebuilding. The evaluation does not paste text or add to History.
-
-To compare latency and token usage, append `Prompts/cleanup-short.txt` and save to a new file:
-
-```sh
-Murmur.app/Contents/MacOS/Murmur --evaluate-cleanup gpt-6-luna Prompts/cleanup.txt Tests/cleanup-examples.json Prompts/cleanup-short.txt > .cache/luna-latency.jsonl
-```
-
-This runs the baseline, baseline with reasoning effort set to `none`, and short prompt with default effort. It sends one request at a time in rotating order and records response-header time, first-text time, total request time, and OpenAI's token usage and reported reasoning effort when available.
-
-</details>
+The [Python runner](Tests/evaluate_cleanup.py) reads Murmur’s saved session and sends [30 reference cases](Tests/cleanup-examples.json) to GPT-6-Luna. It grades the returned text, checks exact commands and protected wording, and prints summary and case-by-case tables. The score gives one point for a pass and half a point for a minor issue. It writes the full report to `.cache/cleanup-evals/` and leaves the app bundle untouched. Use `LIMIT=5` for a quick run or `FIXTURE=path/to/examples.json` for a custom set.
 
 ## License
 

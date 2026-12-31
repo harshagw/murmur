@@ -111,6 +111,23 @@ enum CleanupPolicy {
   static func isShortReply(_ text: String) -> Bool {
     text.split(maxSplits: 5, whereSeparator: { $0.isWhitespace }).count <= 5
   }
+
+  static func spokenCommand(_ text: String, in context: WritingContext?) -> String? {
+    guard context?.isNativeTerminal == true, !text.contains(where: \.isNewline) else { return nil }
+    var phrase = text.trimmingCharacters(in: .whitespaces).lowercased()
+    if phrase.last == "." { phrase.removeLast() }
+    let words = phrase.split(whereSeparator: \.isWhitespace)
+    guard let first = words.first, first == "git" || first == "get" else { return nil }
+    // Match the entire utterance. Longer commands and dictated arguments go through cleanup.
+    switch words.dropFirst().joined(separator: " ") {
+    case "commit dash m": return "git commit -m"
+    case "status dash dash short", "status double dash short", "status two dashes short":
+      return "git status --short"
+    case "diff dash dash name only", "diff double dash name only", "diff two dashes name only":
+      return "git diff --name-only"
+    default: return nil
+    }
+  }
 }
 
 struct CleanupDetails: Codable {
@@ -127,7 +144,7 @@ struct CleanupDetails: Codable {
   var prompt, returnedText, returnedModel, requestID, responseID, errorCode: String?
   var httpStatus, milliseconds: Int?
   var headersMilliseconds, firstTextMilliseconds, finalizationMilliseconds: Int?
-  var requestedEffort, reportedEffort: String?
+  var reportedEffort: String?
   var usage: Usage?
 }
 
@@ -299,6 +316,7 @@ enum Vocabulary {
 }
 
 struct WritingContext: Encodable {
+  private static let terminalApps = ["terminal", "iterm", "iterm2", "warp", "ghostty"]
   var app: String
   var title = ""
   var before = ""
@@ -306,6 +324,7 @@ struct WritingContext: Encodable {
   var after = ""
 
   var nearby: String { [before, selection, after].joined(separator: " ") }
+  var isNativeTerminal: Bool { Self.terminalApps.contains(app.lowercased()) }
 
   var style: String {
     let name = app.lowercased()
@@ -317,7 +336,7 @@ struct WritingContext: Encodable {
         || source.hasSuffix(" — " + $0) || source.hasPrefix($0 + " - ")
         || source.hasPrefix($0 + " | ") || source.hasSuffix(" | " + $0) }
     }
-    if matches(["terminal", "iterm", "iterm2", "warp", "ghostty"]) {
+    if matches(Self.terminalApps) {
       return "Terminal. Keep literal commands, case, flags and paths. Avoid added sentence punctuation on commands."
     }
     if matches(["codex", "chatgpt", "claude", "gemini"]) {

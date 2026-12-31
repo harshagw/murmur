@@ -83,19 +83,17 @@ final class ChatGPT: ObservableObject {
 
   nonisolated init() {}
 
-  @discardableResult
-  private func load() -> OSStatus {
+  private func load() {
     var query = Self.keychain
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
-    let result = SecItemCopyMatching(query as CFDictionary, &item)
-    guard result == errSecSuccess, let data = item as? Data else { return result }
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+      let data = item as? Data else { return }
     registration = try? JSONDecoder().decode(Registration.self, from: data)
     if let registration, registration.access != nil {
       account = registration.email ?? "ChatGPT"
     }
-    return registration == nil ? errSecDecode : errSecSuccess
   }
 
   func restore() {
@@ -263,29 +261,6 @@ final class ChatGPT: ObservableObject {
       try? String(contentsOf: $0, encoding: .utf8)
     }
 
-  struct Evaluation {
-    let model, prompt, dictionary: String
-    var effort: String?
-  }
-
-  func prepareEvaluation(model: String) async throws -> Bool {
-    let result = load()
-    guard result == errSecSuccess else {
-      let message = SecCopyErrorMessageString(result, nil).map { $0 as String } ?? "Unknown error"
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(result), userInfo: [
-        NSLocalizedDescriptionKey: "Could not read Murmur’s ChatGPT session from Keychain (\(result)): \(message)"
-      ])
-    }
-    // The running GUI owns token renewal so both processes cannot rotate the same token.
-    guard let registration, let token = registration.access,
-      registration.expires.timeIntervalSinceNow > 180
-    else { return false }
-    let data = try await modelData(token: token)
-    return try JSONDecoder().decode(Catalog.self, from: data).models.contains {
-      $0.slug == model && $0.visibility == "list"
-    }
-  }
-
   private static func instructions(_ prompt: String, dictionary: String) -> String {
     let entries = Vocabulary.entries(dictionary).filter { $0.count <= 80 }
       .prefix(100)
@@ -310,19 +285,21 @@ final class ChatGPT: ObservableObject {
     let response: Response?
   }
 
-  func clean(_ text: String, context: WritingContext? = nil, retry: Bool = false, evaluation: Evaluation? = nil,
+  func clean(_ text: String, context: WritingContext? = nil, retry: Bool = false,
     onRequest: (CleanupDetails) -> Void = { _ in }, onFirstText: () -> Void = {}
   ) async
     -> (text: String, details: CleanupDetails?)
   {
-    guard enabled || evaluation != nil else { return (text, nil) }
-    if evaluation == nil, !retry, instantReplies, CleanupPolicy.isShortReply(text) {
+    guard enabled else { return (text, nil) }
+    if !retry, let command = CleanupPolicy.spokenCommand(text, in: context) {
+      return (command, CleanupDetails(original: text, requestedModel: "",
+        outcome: "Formatted a spoken command locally."))
+    }
+    if !retry, instantReplies, CleanupPolicy.isShortReply(text) {
       return (text, CleanupDetails(original: text, requestedModel: "",
         outcome: "Instant reply. Used local transcription without sending a request."))
     }
-    var details = CleanupDetails(
-      original: text, requestedModel: evaluation?.model ?? model, outcome: "")
-    details.requestedEffort = evaluation?.effort
+    var details = CleanupDetails(original: text, requestedModel: model, outcome: "")
     var requestStarted: ContinuousClock.Instant?
 
     func requestMilliseconds() -> Int? {
@@ -343,21 +320,21 @@ final class ChatGPT: ObservableObject {
 
     guard !busy else { return finish("Skipped: ChatGPT account is updating.") }
     guard text.utf8.count <= 12_000 else { return finish("Skipped: transcript is too long.") }
-    guard evaluation != nil || models.contains(where: { $0.slug == model }) else {
+    guard models.contains(where: { $0.slug == model }) else {
       return finish("Skipped: no ChatGPT model is available.")
     }
     guard let registration, let token = registration.access else {
       return finish("Skipped: ChatGPT is disconnected.")
     }
     guard registration.expires.timeIntervalSinceNow > 30 else {
-      if evaluation == nil { reloadModels() }
+      reloadModels()
       return finish("Skipped: the ChatGPT session needs refreshing.")
     }
 
-    guard let base = evaluation?.prompt ?? Self.cleanupPrompt else {
+    guard let base = Self.cleanupPrompt else {
       return finish("Skipped: cleanup prompt is unavailable.")
     }
-    var prompt = Self.instructions(base, dictionary: evaluation?.dictionary ?? dictionary)
+    var prompt = Self.instructions(base, dictionary: dictionary)
     var input = text
     if let context, let data = try? JSONEncoder().encode(context) {
       prompt += """
@@ -377,11 +354,10 @@ final class ChatGPT: ObservableObject {
     var output = ""
 
     do {
-      var body: [String: Any] = [
+      let body: [String: Any] = [
         "model": details.requestedModel, "instructions": prompt,
         "store": false, "stream": true, "input": [["role": "user", "content": input]]
       ]
-      if let effort = evaluation?.effort { body["reasoning"] = ["effort": effort] }
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
       details.prompt = prompt
       onRequest(details)
@@ -417,7 +393,7 @@ final class ChatGPT: ObservableObject {
           }
         case "response.completed":
           details.returnedText = output.isEmpty ? nil : output
-          guard (enabled || evaluation != nil), account != nil else {
+          guard enabled, account != nil else {
             return finish("Cleanup was turned off. Original used.")
           }
           guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
