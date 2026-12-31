@@ -26,6 +26,9 @@ The first build downloads the native library, TinyASR model and voice detector f
 
 | Action | Shortcut |
 | --- | --- |
+| Proofread selected text with ChatGPT | Hold Control and tap Fn |
+| Copy the completed edit | Tap Fn or click Copy |
+| Cancel or dismiss the preview | Esc |
 | Push to talk | Hold Fn, release to finish |
 | Hands-free | Tap Fn twice to start, once to finish |
 | Cancel recording without saving | Esc |
@@ -35,6 +38,18 @@ The first build downloads the native library, TinyASR model and voice detector f
 | Settings | ⌘, |
 
 The **Dictate** button records to History. For dictation in other apps, Murmur checks focus and tries direct insertion. When using ⌘V as a fallback, it tries to restore the clipboard after one second. If the target changes or paste fails, copy the transcript from History. Clipboard managers can retain temporary text. Avoid dictating secrets.
+
+## Edit selected text
+
+Enable **Settings → ChatGPT cleanup → Proofread selected text with Control + Fn** after connecting ChatGPT. This is off by default and independent of dictation cleanup.
+
+1. Select text in another app, including a read-only page. Hold **Control**, tap **Fn**, then release Control.
+2. Once Murmur has read the selection you can switch apps. Watch the edit appear in the preview. Scroll to review long results.
+3. When the edit is ready, tap **Fn** or click **Copy** for the full plain text. Paste anywhere with **⌘V**. **Esc** cancels or dismisses the preview. Murmur leaves the original in place.
+
+Murmur sends the selection and vocabulary even for short phrases. Select smaller sections for inputs over 12,000 UTF-8 bytes. Only completed responses can be copied. History saves the edit and original selection when proofreading finishes, even if you dismiss the result. Failed and cancelled requests are not saved.
+
+The app must expose selected text through Accessibility or support **⌘C**. The latter temporarily uses the clipboard. If automatic capture fails, press ⌘C to copy your selection, then click **Proofread Clipboard** to send that new copy to ChatGPT. Clipboard managers may retain text. Some editors copy a whole line with no selection, so always select the exact text first.
 
 ## Vocabulary and History
 
@@ -47,7 +62,7 @@ Add names or paste one phrase per line in **Vocabulary**. Click an entry to edit
 In Settings, choose **Continue with ChatGPT**, authorize plan usage, and pick an available model. Connecting enables cleanup. You need an [eligible ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source). Requests count toward your plan limits.
 
 - **Use writing context** adapts recognition and writing style to the active app and input. It is on by default. With ChatGPT enabled, the app name, window title and limited text around the selection also go to OpenAI.
-- **Instant replies** skips cleanup for five words or fewer.
+- **Instant replies** skips cleanup for dictations of five words or fewer.
 - With cleanup and writing context enabled, native terminals format a few unambiguous spoken Git commands locally, before the instant-reply check. For example, “get commit dash m” becomes `git commit -m`.
 - **Copy original** recovers the unedited text. Transcript details show the prompt, response, timings and reported token use.
 

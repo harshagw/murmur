@@ -68,6 +68,113 @@ fn(false, 18.05)
 precondition(actions == [.lock, .finish])
 print("PASS • held Fn, release, hands-free latch, single-tap finish, slow taps, Fn-arrow and Esc")
 
+var edits = 0
+keyboard.editSelection = { edits += 1 }
+actions = []
+func controlFn(_ time: Double) {
+  keyboard.receive(type: .flagsChanged, code: 59, flags: .control, time: time)
+  keyboard.receive(type: .flagsChanged, code: 63, flags: [.control, .function], time: time + 0.01)
+}
+controlFn(19)
+waitForHold()
+precondition(edits == 0 && actions.isEmpty)
+keyboard.receive(type: .flagsChanged, code: 63, flags: .control, time: 19.4)
+keyboard.receive(type: .flagsChanged, code: 59, flags: [], time: 19.5)
+precondition(edits == 1)
+controlFn(20)
+keyboard.receive(type: .flagsChanged, code: 59, flags: .function, time: 20.1)
+fn(false, 20.2)
+precondition(edits == 2)
+controlFn(21)
+keyboard.receive(type: .keyDown, code: 123, flags: [.control, .function], time: 21.1)
+fn(false, 21.2)
+keyboard.receive(type: .flagsChanged, code: 63, flags: [.shift, .control, .function], time: 22)
+fn(false, 22.1)
+keyboard.lock()
+controlFn(23)
+fn(false, 23.1)
+precondition(edits == 2 && actions.isEmpty)
+keyboard.receive(type: .keyDown, code: 53, flags: [], time: 24)
+precondition(actions == [.cancel])
+
+precondition(!SelectionEdit.accepts("  \n"))
+precondition(SelectionEdit.accepts(String(repeating: "é", count: 6000)))
+precondition(!SelectionEdit.accepts(String(repeating: "é", count: 6001)))
+precondition(SelectionEdit.result("  \n") == nil)
+precondition(SelectionEdit.result("Café.\n\nSecond line.\n") == "Café.\n\nSecond line.")
+keyboard.lock()
+fn(true, 25)
+fn(false, 25.1)
+precondition(actions == [.cancel, .finish])
+print("PASS • Ctrl-Fn, chord conflicts, preview shortcuts, UTF-8 limit and paragraphs")
+
+// Exercise asynchronous copy on a private pasteboard with no real keystrokes.
+var copyTestsDone = false
+Task { @MainActor in
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  board.clearContents()
+  board.setString("original", forType: .string)
+  let rich = NSPasteboard.PasteboardType("local.murmur.test")
+  board.setData(Data([1, 2, 3]), forType: rich)
+  let copied = await Clipboard.readCopy(board: board, unchanged: { true }) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+      board.clearContents()
+      board.setString("selected", forType: .string)
+    }
+    return true
+  }
+  precondition(copied == "selected" && board.string(forType: .string) == "original")
+  precondition(board.data(forType: rich) == Data([1, 2, 3]))
+  var attempts = 0
+  let mismatch = await Clipboard.readCopy(board: board, confirm: true, unchanged: { true }) {
+    attempts += 1
+    board.clearContents()
+    board.setString(attempts == 1 ? "unrelated" : "selected", forType: .string)
+    return true
+  }
+  precondition(attempts == 2 && mismatch == nil && board.string(forType: .string) == "original")
+  let stale = await Clipboard.readCopy(board: board, unchanged: { true }) { true }
+  precondition(stale == nil && board.string(forType: .string) == "original")
+  let changed = await Clipboard.readCopy(board: board, unchanged: { false }) {
+    board.clearContents()
+    board.setString("new user copy", forType: .string)
+    return true
+  }
+  precondition(changed == nil && board.string(forType: .string) == "new user copy")
+  board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+  let secret = await Clipboard.readCopy(board: board, unchanged: { true }) {
+    preconditionFailure("Never overwrite concealed clipboard contents")
+  }
+  precondition(secret == nil)
+  precondition(Clipboard.manualText(board) == nil)
+  let imageData = Data(repeating: 42, count: 2_000_001)
+  board.clearContents()
+  board.setData(imageData, forType: .png)
+  var writes = 0
+  let imageCopy = await Clipboard.readCopy(board: board, confirm: true, unchanged: { true }) {
+    writes += 1
+    board.clearContents()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+      board.setString("Selection from a web view", forType: .string)
+    }
+    return true
+  }
+  precondition(writes == 2 && imageCopy == "Selection from a web view")
+  precondition(board.data(forType: .png) == imageData)
+  let longEdit = String(repeating: "One paragraph.\n\n", count: 600)
+  precondition(Clipboard.copy(longEdit, board: board))
+  precondition(board.string(forType: .string) == longEdit)
+  precondition(Clipboard.manualText(board) == longEdit)
+  copyTestsDone = true
+}
+let copyDeadline = Date(timeIntervalSinceNow: 4)
+while !copyTestsDone && Date() < copyDeadline {
+  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+}
+precondition(copyTestsDone)
+print("PASS • delayed copy, clipboard restoration, stale text, concurrent copy and concealed data")
+
 for role in ["AXWebArea", "AXGroup", "AXButton", "AXWindow", "AXStaticText", ""] {
   precondition(
     !acceptsText(
@@ -133,6 +240,15 @@ let words = (1...40).map { "term\($0)" }.joined(separator: "\n")
 precondition(Vocabulary.hints(words, matching: "").split(separator: "\n").count == 32)
 precondition(WritingContext(app: "Safari", title: "Inbox - Gmail").style.hasPrefix("Email"))
 precondition(WritingContext(app: "Codex").style.hasPrefix("AI prompt"))
+let details = CleanupDetails(original: "hello world", requestedModel: "test", outcome: "Completed.")
+precondition(h.add("Hello, world!", app: "Slack", duration: nil, cleanup: details))
+let selectionRow = h.page("Slack").first!
+precondition(selectionRow.isSelection && h.cleanup(for: selectionRow.id)?.original == "hello world")
+precondition(h.page("", voiceOnly: true).first?.id == latest.id)
+precondition(h.totals().seconds == 425 && h.totals().count == 86)
+precondition(h.update(selectionRow, text: "Hello again"))
+precondition(h.page("Hello again").first?.isSelection == true)
+precondition(h.delete(selectionRow.id))
 precondition(h.delete(85) && h.page("84").isEmpty)
 precondition(h.delete(nil) && h.page("").isEmpty)
 print("PASS • partials, corrections, history, pagination and delete")

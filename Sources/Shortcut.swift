@@ -8,11 +8,14 @@ final class Shortcut {
   private var timer: DispatchWorkItem?
   private var gesture = Taps()
   var action: ((Taps.Action) -> Void)?
+  private(set) var inputRevision = 0
+  private var pendingEdit = false
+  var editSelection: (() -> Void)?
   var pasteLast: (() -> Void)?
   var feedback: ((String) -> Void)?
 
   func install(trusted: Bool) -> Bool {
-    let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+    let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
     if local == nil {
       local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
         if self?.handle(event) == true { return nil }
@@ -31,6 +34,7 @@ final class Shortcut {
     return global != nil && local != nil
   }
   func reset() {
+    pendingEdit = false
     timer?.cancel()
     timer = nil
     gesture.reset()
@@ -41,6 +45,16 @@ final class Shortcut {
   }
   @discardableResult
   func handle(_ event: NSEvent) -> Bool {
+    if event.type != .flagsChanged {
+      if event.type == .keyDown && event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Clipboard.copyTag {
+        return false
+      }
+      inputRevision &+= 1
+      if event.type != .keyDown {
+        pendingEdit = false
+        return false
+      }
+    }
     if event.type == .keyDown, event.keyCode == 9,
       event.modifierFlags.intersection([.command, .option, .shift, .control]) == [.command, .option, .control] {
       if !event.isARepeat { pasteLast?() }
@@ -53,11 +67,25 @@ final class Shortcut {
   func receive(
     type: NSEvent.EventType, code: UInt16, flags: NSEvent.ModifierFlags, time: TimeInterval
   ) -> Bool {
-    let chord = !flags.intersection([.shift, .command, .control, .option]).isEmpty
+    let modifiers = flags.intersection([.shift, .command, .control, .option])
+    let chord = !modifiers.isEmpty
+    // Wait for release so Ctrl-Fn-arrow and other chords never send text.
+    if pendingEdit {
+      if type == .flagsChanged && (code == 59 || code == 62) && modifiers.isEmpty {
+        return false
+      }
+      pendingEdit = false
+      if type == .flagsChanged && code == 63 && !flags.contains(.function)
+        && (modifiers.isEmpty || modifiers == .control) {
+        editSelection?()
+        return false
+      }
+    }
     if type == .flagsChanged && code == 63 {
       let down = flags.contains(.function)
       if down && chord {
         _ = gesture.other(escape: false)
+        pendingEdit = modifiers == .control && gesture.state == .idle
         return false
       }
       if !down {

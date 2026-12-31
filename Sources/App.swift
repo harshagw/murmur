@@ -4,7 +4,7 @@ import ServiceManagement
 import SwiftUI
 
 final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowDelegate {
-  enum Phase { case loading, idle, starting, listening, finishing, broken }
+  enum Phase { case loading, idle, starting, listening, finishing, editing, preview, broken }
   @Published var phase: Phase = .loading {
     didSet {
       if phase == .idle || phase == .broken {
@@ -48,6 +48,8 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   private var started = 0.0
   private var pending: Taps.Action?
   @Published private(set) var formatting = false
+  private var preview: EditPreview?
+  private var editTask: Task<Void, Never>?
   private var skipFormatting: (() -> Void)?
   private var origin: Destination?
   private var context = WritingContext(app: "Dictation")
@@ -128,6 +130,7 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     refreshMenu()
     permissions()
+    shortcut.editSelection = { [weak self] in self?.editSelection() }
     shortcut.pasteLast = { [weak self] in self?.pasteLast() }
     chatGPT.restore()
     if !ready || UserDefaults.standard.string(forKey: "seenBuild") != Self.build { show() }
@@ -188,6 +191,17 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       handsFree = action == .lock
       start()
     case .cancel, .finish:
+      if phase == .editing || phase == .preview {
+        if action == .cancel {
+          editTask?.cancel()
+          endEdit(nil)
+        } else if phase == .preview, preview?.copy() == true {
+          endEdit("Copied • Paste with ⌘V")
+        } else {
+          shortcut.lock()
+        }
+        return
+      }
       if phase == .finishing, let skipFormatting {
         if action == .finish { skipFormatting() }
         else { shortcut.lock() }
@@ -201,7 +215,11 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
     }
   }
   @objc func toggle() {
-    if formatting {
+    if phase == .preview {
+      handle(.finish)
+    } else if phase == .editing {
+      handle(.cancel)
+    } else if formatting {
       skipFormatting?()
     } else if phase == .listening {
       end(cancel: false)
@@ -210,6 +228,91 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       handle(.lock)
     }
   }
+  @MainActor private func editSelection() {
+    guard phase == .idle, chatGPT.selectionEnabled else { return }
+    guard chatGPT.account != nil else {
+      hud.notice("Connect ChatGPT in Settings")
+      return
+    }
+    guard let target = Destination.current(), !target.secure else {
+      hud.notice("Select text in another app")
+      return
+    }
+    let revision = shortcut.inputRevision
+    let unchanged = { self.shortcut.inputRevision == revision }
+    phase = .editing
+    shortcut.lock()
+    // Capture before showing a panel so the editor retains its selection.
+    editTask = Task { @MainActor in
+      for _ in 0..<180 {
+        if !NSEvent.modifierFlags.contains(.control) { break }
+        if Task.isCancelled { return }
+        try? await Task.sleep(for: .milliseconds(15))
+      }
+      guard !Task.isCancelled else { return }
+      let selection = NSEvent.modifierFlags.contains(.control) ? nil
+        : await target.readSelection(unchanged: unchanged)
+      guard !Task.isCancelled else { return }
+      guard unchanged(), target.app.isActive, !target.secure else {
+        self.endEdit("Selection changed • Try again")
+        return
+      }
+      self.editTask = nil
+      let card = EditPreview()
+      self.preview = card
+      self.hud.hide()
+      card.present(copy: { [weak self] in self?.handle(.finish) },
+        dismiss: { [weak self] in self?.handle(.cancel) })
+      if let selection {
+        self.proofread(selection, source: target.app.localizedName ?? "Selection", card: card)
+      } else {
+        let token = NSPasteboard.general.changeCount
+        card.requestCopy { [weak self, weak card] in
+          guard let self, let card, self.preview === card else { return }
+          guard NSPasteboard.general.changeCount != token, let text = Clipboard.manualText() else {
+            card.update("Select the text and press ⌘C first.")
+            return
+          }
+          self.proofread(text, source: "Clipboard", card: card)
+        }
+      }
+    }
+  }
+
+  @MainActor private func proofread(_ selection: String, source: String, card: EditPreview) {
+    guard SelectionEdit.accepts(selection) else {
+      endEdit(selection.utf8.count > SelectionEdit.byteLimit
+        ? "Over 12 KB • Select a smaller section" : "Select some text first")
+      return
+    }
+    card.manualCopy = nil
+    card.update("Waiting for ChatGPT…")
+    editTask = Task { @MainActor in
+      guard !Task.isCancelled else { return }
+      let result = await self.chatGPT.clean(selection, mode: .selection,
+        onProgress: { card.update($0) })
+      guard !Task.isCancelled else { return }
+      guard result.completed, let edit = SelectionEdit.result(result.text) else {
+        self.endEdit("Edit failed • Check ChatGPT settings")
+        return
+      }
+      self.editTask = nil
+      card.saveFailed = self.history?.add(edit, app: source, duration: nil, cleanup: result.details) != true
+      if !card.saveFailed { self.revision += 1 }
+      card.update(edit, complete: true, unchanged: edit == SelectionEdit.result(selection))
+      self.shortcut.lock()
+      self.phase = .preview
+    }
+  }
+
+  private func endEdit(_ notice: String?) {
+    preview?.close()
+    preview = nil
+    editTask = nil
+    phase = .idle
+    if let notice { hud.notice(notice) }
+  }
+
   private func start() {
     guard microphoneAllowed() else {
       showMicrophoneNotice()
@@ -463,8 +566,8 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
       item.target = self
       return item
     }
-    let command = formatting ? "Use Original    fn" : active ? "Finish & Paste    fn" : "Dictate    fn fn"
-    add(command, #selector(toggle)).isEnabled = formatting || active || phase == .idle
+    let command = phase == .preview ? "Copy Edit    fn" : phase == .editing ? "Cancel Edit    esc" : formatting ? "Use Original    fn" : active ? "Finish & Paste    fn" : "Dictate    fn fn"
+    add(command, #selector(toggle)).isEnabled = phase == .preview || phase == .editing || formatting || active || phase == .idle
     add("Copy Last Transcript", #selector(copyLast)).isEnabled = phase == .idle
     _ = add("Open Murmur…", #selector(show), ",")
     menu.addItem(.separator())
@@ -474,14 +577,14 @@ final class Murmur: NSObject, NSApplicationDelegate, ObservableObject, NSWindowD
   @objc private func quit() { NSApp.terminate(nil) }
   private func pasteLast() {
     guard phase == .idle, let target = Destination.current(), !target.secure else { return }
-    guard let text = history?.page("").first?.text else {
+    guard let text = history?.page("", voiceOnly: true).first?.text else {
       hud.notice("No transcripts yet")
       return
     }
     if !target.insert(text, spacing: useContext) { hud.notice("Couldn’t paste • Open History") }
   }
   @objc private func copyLast() {
-    if let text = history?.page("").first?.text {
+    if let text = history?.page("", voiceOnly: true).first?.text {
       Clipboard.copy(text)
       hud.notice("Copied")
     } else {

@@ -54,6 +54,20 @@ struct Taps {
     return nil
   }
 }
+
+enum SelectionEdit {
+  static let byteLimit = 12_000
+
+  static func accepts(_ text: String) -> Bool {
+    text.utf8.count <= byteLimit && text.contains(where: { !$0.isWhitespace })
+  }
+
+  static func result(_ output: String) -> String? {
+    let body = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    return body.isEmpty ? nil : body
+  }
+}
+
 struct Transcript {
   struct Word: Decodable {
     let text: String
@@ -152,7 +166,8 @@ struct Record: Identifiable {
   let id: Int64
   let date: Date
   let app, text: String
-  let duration: Int
+  let duration: Int?
+  var isSelection: Bool { duration == nil }
 }
 
 final class History {
@@ -194,7 +209,7 @@ final class History {
   }
 
   deinit { sqlite3_close(db) }
-  func add(_ body: String, app: String, duration: Int, cleanup: CleanupDetails? = nil) -> Bool {
+  func add(_ body: String, app: String, duration: Int?, cleanup: CleanupDetails? = nil) -> Bool {
     var s: OpaquePointer?
     guard sqlite3_prepare_v2(db, "INSERT INTO notes(stamp,app,body,seconds,cleanup) VALUES(?,?,?,?,?)", -1, &s, nil) == SQLITE_OK
     else { return false }
@@ -202,16 +217,17 @@ final class History {
     sqlite3_bind_double(s, 1, Date().timeIntervalSince1970)
     sqlite3_bind_text(s, 2, app, -1, copy)
     sqlite3_bind_text(s, 3, body, -1, copy)
-    sqlite3_bind_int64(s, 4, Int64(duration))
+    // An unbound seconds column is NULL for text edits. Zero is a valid voice duration.
+    if let duration { sqlite3_bind_int64(s, 4, Int64(duration)) }
     if let cleanup, let data = try? JSONEncoder().encode(cleanup) {
       sqlite3_bind_text(s, 5, String(decoding: data, as: UTF8.self), -1, copy)
     }
     return sqlite3_step(s) == SQLITE_DONE
   }
-  func page(_ query: String, before: Int64 = .max) -> [Record] {
+  func page(_ query: String, before: Int64 = .max, voiceOnly: Bool = false) -> [Record] {
     var s: OpaquePointer?
     let sql =
-      "SELECT id, stamp, app, body, seconds FROM notes WHERE id < ? AND (? = '' OR instr(lower(body),lower(?)) OR instr(lower(app),lower(?))) ORDER BY id DESC LIMIT 40"
+      "SELECT id, stamp, app, body, seconds FROM notes WHERE id < ? AND \(voiceOnly ? "seconds IS NOT NULL AND " : "")(? = '' OR instr(lower(body),lower(?)) OR instr(lower(app),lower(?))) ORDER BY id DESC LIMIT 40"
     guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK else { return [] }
     defer { sqlite3_finalize(s) }
     sqlite3_bind_int64(s, 1, before)
@@ -224,7 +240,7 @@ final class History {
           date: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)),
           app: String(cString: sqlite3_column_text(s, 2)),
           text: String(cString: sqlite3_column_text(s, 3)),
-          duration: Int(sqlite3_column_int64(s, 4))))
+          duration: sqlite3_column_type(s, 4) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(s, 4))))
     }
     return rows
   }

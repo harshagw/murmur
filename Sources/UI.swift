@@ -354,10 +354,10 @@ struct Library: View {
       ? "\(total.seconds)s"
       : total.seconds < 3600
         ? "\(total.seconds/60) min" : "\(total.seconds/3600)h \(total.seconds%3600/60)m"
-    let unit = total.count == 1 ? "dictation" : "dictations"
+    let unit = total.count == 1 ? "entry" : "entries"
     summary =
       total.count == 0
-      ? "Private English dictation" : "\(total.count.formatted()) \(unit) lasting \(time)"
+      ? "No entries yet" : "\(total.count.formatted()) \(unit) · \(time) of audio"
   }
   private func reload(append: Bool = false) {
     loadedQuery = query
@@ -434,7 +434,7 @@ struct Library: View {
         if !query.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
         if !Task.isCancelled { reload() }
       }
-      .alert("Delete all transcripts?", isPresented: $confirm) {
+      .alert("Delete all dictations and text edits?", isPresented: $confirm) {
         Button("Delete All", role: .destructive) {
           if app.history?.delete(nil) == true {
             totals()
@@ -452,12 +452,23 @@ struct Library: View {
       .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.15)))
   }
   private var footer: some View {
-    HStack(spacing: 5) {
+    let preview = app.phase == .preview
+    let editing = app.phase == .editing
+    return HStack(spacing: 5) {
       if setupNeeded {
         Text("Dictation needs permission")
       } else if recording {
         Text(app.handsFree ? "Tap fn to finish" : "Release fn to finish").foregroundStyle(.primary)
         Divider().frame(height: 14).padding(.horizontal, 8)
+        key("esc")
+        Text("Cancel")
+      } else if app.phase == .preview {
+        key("fn")
+        Text("Copy edit")
+        key("esc")
+        Text("Dismiss")
+      } else if app.phase == .editing {
+        Text("Proofreading selection…")
         key("esc")
         Text("Cancel")
       } else if app.formatting {
@@ -478,8 +489,8 @@ struct Library: View {
         if setupNeeded { navigate(true) } else { app.toggle() }
       } label: {
         Label(
-          setupNeeded ? "Finish setup" : app.formatting ? "Use original" : recording ? "Finish" : "Dictate",
-          systemImage: app.formatting ? "forward.end.fill" : recording ? "stop.fill" : "mic.fill"
+          setupNeeded ? "Finish setup" : preview ? "Copy edit" : editing ? "Cancel" : app.formatting ? "Use original" : recording ? "Finish" : "Dictate",
+          systemImage: preview ? "doc.on.doc" : editing ? "xmark" : app.formatting ? "forward.end.fill" : recording ? "stop.fill" : "mic.fill"
         )
         .font(Studio.label).padding(.horizontal, 15).frame(height: 34)
         .foregroundStyle(scheme == .dark ? Studio.graphite : Studio.cream)
@@ -487,8 +498,8 @@ struct Library: View {
           recording ? Studio.live : scheme == .dark ? Studio.cream : Studio.graphite,
           in: RoundedRectangle(cornerRadius: 10))
       }.buttonStyle(Press())
-        .disabled(!setupNeeded && !app.formatting && app.phase != .listening && app.phase != .idle)
-        .help(setupNeeded ? "Finish setup" : app.formatting ? "Skip proofreading" :
+        .disabled(!setupNeeded && !preview && !editing && !app.formatting && app.phase != .listening && app.phase != .idle)
+        .help(setupNeeded ? "Finish setup" : preview ? "Copy edit" : editing ? "Cancel" : app.formatting ? "Skip proofreading" :
           recording ? "Finish dictation" : "Dictate to History")
         .animation(reduced ? nil : Studio.ease, value: app.formatting)
     }.font(Studio.meta).foregroundStyle(.secondary)
@@ -537,7 +548,7 @@ struct Library: View {
             .font(.system(size: 29, weight: .medium))
             .foregroundStyle(scheme == .dark ? Studio.live : Studio.liveInk)
             .padding(.bottom, 6)
-          Text(query.isEmpty ? "No dictations yet" : "No results").font(Studio.label)
+          Text(query.isEmpty ? "No history yet" : "No results").font(Studio.label)
           Text(
             query.isEmpty
               ? "Hold fn, say a few words, then release." : "Try a different word or app name."
@@ -578,139 +589,203 @@ struct Library: View {
           Spacer()
           if let version = Murmur.version {
             Text("Version \(version) · Build \(Murmur.build)")
-              .font(Studio.meta).foregroundStyle(.secondary)
-              .monospacedDigit().textSelection(.enabled)
+              .font(Studio.meta).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
           }
         }
-        VStack(alignment: .leading, spacing: 13) {
-          HStack {
-            Label("Microphone", systemImage: "mic")
-            Spacer()
-            if app.mic == .authorized {
-              Label("Allowed", systemImage: "checkmark").foregroundStyle(.secondary)
-            } else {
-              Button("Allow Microphone") { app.askMic() }
-            }
-          }
-          Divider()
-          HStack {
-            Label("Accessibility", systemImage: "accessibility")
-            Spacer()
-            if app.trusted {
-              Label("Allowed", systemImage: "checkmark").foregroundStyle(.secondary)
-            } else {
-              Button("Open Accessibility") { app.settings("Privacy_Accessibility") }
-            }
-          }
-          if !app.trusted {
-            Text("If Murmur is already enabled, remove it with − and use + to add this copy.").font(
-              Studio.meta
-            ).foregroundStyle(.secondary)
-            HStack {
-              Button("Show in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-              }
-              Button("Check again") { app.permissions() }
-            }
-          }
-        }.padding(16).background(
-          Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Text("Shortcuts").font(Studio.label)
-            Spacer()
-            Text(app.shortcutReady ? app.lastGesture : "Shortcut unavailable").font(Studio.meta)
-              .foregroundStyle(.secondary)
-          }
-          HStack {
-            Text("Push to talk")
-            Spacer()
-            Text("Hold")
-            key("fn")
-          }
-          HStack {
-            Text("Start hands-free dictation")
-            Spacer()
-            Text("Double-tap")
-            key("fn")
-          }
-          HStack {
-            Text("Finish hands-free dictation")
-            Spacer()
-            Text("Tap")
-            key("fn")
-          }
-          HStack {
-            Text("Cancel recording")
-            Spacer()
-            key("esc")
-          }
-          DisclosureGroup("Globe key opens Emoji?") {
-            HStack {
-              Text("Set the Globe key to Do Nothing.").font(Studio.meta)
-              Spacer()
-              Button("Keyboard Settings") {
-                NSWorkspace.shared.open(
-                  URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
-              }
-            }.padding(.top, 8)
-          }.font(Studio.meta).foregroundStyle(.secondary)
-        }.padding(.horizontal, 2)
-        VStack(spacing: 12) {
-          HStack {
-            Text("Show live transcript while recording")
-            Spacer()
-            Toggle("Live transcript", isOn: $app.showPreview).labelsHidden()
-          }
-          Divider()
-          HStack {
-            Text("Launch at login")
-            Spacer()
-            if app.loginUpdating { ProgressView().controlSize(.small) }
-            Toggle("Launch at login", isOn: Binding(
-              get: { app.loginRegistered },
-              set: { app.setLaunchAtLogin($0) }))
-              .labelsHidden()
-              .disabled(app.loginUpdating)
-          }
+        if setupNeeded { permissionsCard }
+        SettingsCard("General", icon: "slider.horizontal.3") {
+          SettingSwitch("Launch at login", isOn: Binding(
+            get: { app.loginRegistered }, set: { app.setLaunchAtLogin($0) }))
+            .disabled(app.loginUpdating)
+          if app.loginUpdating { ProgressView().controlSize(.small) }
           if let message = app.loginMessage {
-            VStack(alignment: .leading, spacing: 6) {
-              Text(message).font(Studio.meta).foregroundStyle(.secondary)
-              HStack {
-                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
-                if app.loginStatus != .requiresApproval {
-                  Button("Show Murmur in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                  }
+            Text(message).font(Studio.meta).foregroundStyle(.secondary)
+            HStack {
+              Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+              if app.loginStatus != .requiresApproval {
+                Button("Show Murmur in Finder") {
+                  NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                 }
               }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
           }
-        }.toggleStyle(.switch).padding(16).background(
-          Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-        Toggle("Use writing context", isOn: $app.useContext).toggleStyle(.switch)
-        Text("Use the app, window title and nearby input to recognize terms and adapt the writing style. When ChatGPT is on, this context also goes to OpenAI.")
-          .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        ChatGPTSettings(chatGPT: app.chatGPT)
-        DisclosureGroup("Advanced") {
-          VStack(alignment: .leading, spacing: 10) {
-            Stepper("Beam width · \(app.beam)", value: $app.beam, in: 1...16)
-            Text("1–16. Wider searches consider more possible transcriptions.")
-            Stepper("CPU threads · \(app.threads)", value: $app.threads, in: 1...Murmur.threadLimit)
-            Text("1–\(Murmur.threadLimit). More threads can speed up decoding and use more power.")
-            Button("Restore defaults") { app.beam = 4; app.threads = 1 }
-          }.padding(12).font(Studio.meta)
+          Divider()
+          SettingSwitch("Show live transcript while recording", isOn: $app.showPreview)
+          Divider()
+          SettingSwitch("Use writing context", isOn: $app.useContext,
+            detail: "Use the app, window title and nearby text to improve dictation. ChatGPT receives this context when dictation cleanup is on.")
         }
-        Text("Press ⌃⌥⌘V in another app to paste your last transcript.").font(Studio.meta)
-        HStack {
-          VStack(alignment: .leading, spacing: 5) {
-            Text(summary).font(Studio.label)
-            Text("History stays on this Mac until you delete it.").font(Studio.meta).foregroundStyle(.secondary)
+        ChatGPTSettings(chatGPT: app.chatGPT)
+        SettingsCard("Shortcuts", icon: "keyboard", collapsible: true) {
+          shortcutRow("Push to talk", "Hold fn")
+          shortcutRow("Hands-free dictation", "Double-tap fn")
+          shortcutRow("Finish hands-free dictation", "Tap fn")
+          shortcutRow("Proofread selection", "Control + fn")
+          shortcutRow("Copy completed edit", "Tap fn")
+          shortcutRow("Cancel or dismiss", "esc")
+          shortcutRow("Paste last dictation", "⌃⌥⌘V")
+          Divider()
+          Text(app.shortcutReady ? app.lastGesture : "Shortcut unavailable").font(Studio.meta)
+            .foregroundStyle(.secondary)
+          HStack {
+            Text("If Globe opens Emoji, set it to Do Nothing.").font(Studio.meta)
+            Spacer()
+            Button("Keyboard Settings") {
+              NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+            }
           }
-          Spacer()
-          Button("Clear history…", role: .destructive) { confirm = true }
+        }
+        if !setupNeeded { permissionsCard }
+        SettingsCard("Advanced", icon: "cpu", collapsible: true) {
+          tuning("Beam width", "Wider searches consider more possible transcriptions.",
+            $app.beam, 1...16)
+          Divider()
+          tuning("CPU threads", "More threads can speed up decoding and use more power.",
+            $app.threads, 1...Murmur.threadLimit)
+          Divider()
+          Button("Restore defaults") { app.beam = 4; app.threads = 1 }
+            .disabled(app.beam == 4 && app.threads == 1)
+        }
+        SettingsCard("History", icon: "clock.arrow.circlepath") {
+          HStack {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(summary)
+              Text("Dictations and text edits stay on this Mac until deleted.")
+                .font(Studio.meta).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Clear history…", role: .destructive) { confirm = true }
+          }
         }
       }.padding(.horizontal, Studio.inset).padding(.top, 18).padding(.bottom, 28)
+    }
+  }
+
+  private func tuning(_ name: String, _ detail: String, _ value: Binding<Int>,
+    _ range: ClosedRange<Int>) -> some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(name)
+        Text(detail).font(Studio.meta).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer()
+      Text(String(value.wrappedValue)).monospacedDigit()
+      Stepper(name, value: value, in: range).labelsHidden()
+        .accessibilityValue(String(value.wrappedValue))
+    }
+  }
+
+  private func shortcutRow(_ name: String, _ shortcut: String) -> some View {
+    HStack { Text(name); Spacer(); key(shortcut) }
+  }
+
+  private var permissionsCard: some View {
+    SettingsCard("Permissions", icon: "hand.raised", collapsible: !setupNeeded) {
+      HStack {
+        Label("Microphone", systemImage: "mic")
+        Spacer()
+        if app.mic == .authorized {
+          Label("Allowed", systemImage: "checkmark").foregroundStyle(.secondary)
+        } else {
+          Button("Allow Microphone") { app.askMic() }
+        }
+      }
+      Divider()
+      HStack {
+        Label("Accessibility", systemImage: "accessibility")
+        Spacer()
+        if app.trusted {
+          Label("Allowed", systemImage: "checkmark").foregroundStyle(.secondary)
+        } else {
+          Button("Open Accessibility") { app.settings("Privacy_Accessibility") }
+        }
+      }
+      if !app.trusted {
+        Text("If Murmur is already enabled, remove it with − and use + to add this copy.").font(
+          Studio.meta
+        ).foregroundStyle(.secondary)
+        HStack {
+          Button("Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+          }
+          Button("Check again") { app.permissions() }
+        }
+      }
+    }
+  }
+}
+
+private struct SettingsCard<Content: View>: View {
+  let title: String
+  let icon: String
+  let collapsible: Bool
+  let content: Content
+  @State private var expanded = false
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.colorScheme) private var scheme
+
+  init(_ title: String, icon: String, collapsible: Bool = false, @ViewBuilder content: () -> Content) {
+    self.title = title
+    self.icon = icon
+    self.collapsible = collapsible
+    self.content = content()
+  }
+
+  private var heading: some View {
+    HStack(spacing: 8) {
+      Image(systemName: icon).foregroundStyle(scheme == .dark ? Studio.live : Studio.liveInk)
+        .frame(width: 18)
+      Text(title).font(Studio.label)
+      Spacer()
+      if collapsible {
+        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+          .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
+      }
+    }.padding(.horizontal, 16).frame(height: 46).contentShape(Rectangle())
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if collapsible {
+        Button {
+          withAnimation(reduced ? nil : Studio.ease) { expanded.toggle() }
+        } label: { heading }
+          .buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+      } else { heading }
+      if expanded || !collapsible {
+        VStack(alignment: .leading, spacing: 12) {
+          Divider()
+          content
+        }.frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 16).padding(.bottom, 16)
+      }
+    }.background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+  }
+}
+
+private struct SettingSwitch: View {
+  let title: String
+  @Binding var isOn: Bool
+  let detail: String?
+
+  init(_ title: String, isOn: Binding<Bool>, detail: String? = nil) {
+    self.title = title
+    _isOn = isOn
+    self.detail = detail
+  }
+
+  var body: some View {
+    HStack(spacing: 16) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+        if let detail {
+          Text(detail).font(Studio.meta).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 0)
+      Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch)
     }
   }
 }
@@ -719,9 +794,8 @@ private struct ChatGPTSettings: View {
   @ObservedObject var chatGPT: ChatGPT
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Transcript cleanup").font(Studio.label)
-      Text("Connecting enables ChatGPT cleanup. Murmur sends transcripts and vocabulary to OpenAI using your plan. Audio stays on your Mac.")
+    SettingsCard("ChatGPT cleanup", icon: "sparkles") {
+      Text("OpenAI receives the text and your vocabulary for cleanup. Audio stays on your Mac.")
         .font(Studio.meta).foregroundStyle(.secondary)
       if let notice = Bundle.main.url(forResource: "PRIVACY", withExtension: "md") {
         Button("Read privacy notice") { NSWorkspace.shared.open(notice) }
@@ -735,19 +809,18 @@ private struct ChatGPTSettings: View {
               Text(model.display_name).tag(model.slug)
             }
           }
-          Toggle("Clean up dictation with ChatGPT", isOn: $chatGPT.enabled)
-            .toggleStyle(.switch)
-          if chatGPT.enabled {
-            Divider()
-            Toggle(isOn: $chatGPT.instantReplies) {
-              VStack(alignment: .leading, spacing: 3) {
-                Text("Instant replies")
-                Text("Use the local transcript for five words or fewer. Local vocabulary hints still apply.")
-                  .font(Studio.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-              }
-            }.toggleStyle(.switch)
-          }
         }
+        Divider()
+        SettingSwitch("Proofread selected text with Control + Fn", isOn: $chatGPT.selectionEnabled,
+          detail: "Tap Fn to copy or Esc to dismiss. History saves the original and edit. Some apps need temporary clipboard access.")
+        Divider()
+        SettingSwitch("Clean up dictation", isOn: $chatGPT.enabled)
+        if chatGPT.enabled {
+          Divider()
+          SettingSwitch("Instant replies", isOn: $chatGPT.instantReplies,
+            detail: "Keep dictations of five words or fewer local. Vocabulary hints still apply.")
+        }
+        Divider()
         HStack {
           Button("Refresh models") { chatGPT.reloadModels() }
           Button("Reconnect") { chatGPT.connect() }
@@ -769,8 +842,7 @@ private struct ChatGPTSettings: View {
       if !chatGPT.status.isEmpty {
         Text(chatGPT.status).font(Studio.meta).foregroundStyle(.secondary)
       }
-    }.frame(maxWidth: .infinity, alignment: .leading)
-      .padding(16).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+    }
   }
 }
 
@@ -782,7 +854,7 @@ private struct TranscriptDetails: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Text("Transcript details").font(.title2.bold())
+        Text(row.isSelection ? "Text edit details" : "Transcript details").font(.title2.bold())
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
       }.padding(20)
@@ -823,7 +895,7 @@ private struct TranscriptDetails: View {
                   Text("OpenAI didn’t report token usage.").foregroundStyle(.secondary)
                 }
               }
-              section("Original transcript", cleanup.original)
+              section(row.isSelection ? "Original selection" : "Original transcript", cleanup.original)
               section("ChatGPT response", cleanup.returnedText ?? "No response text received.")
             } else {
               section("Local transcript", cleanup.original)
@@ -874,9 +946,9 @@ private struct Entry: View {
     message = ""
     Task {
       let result = await app.chatGPT.clean(original,
-        context: app.useContext ? WritingContext(app: row.app) : nil, retry: true)
+        context: app.useContext ? WritingContext(app: row.app) : nil, mode: row.isSelection ? .selection : .retry)
       processing = false
-      guard result.details?.outcome.hasPrefix("Completed.") == true else {
+      guard result.completed else {
         message = result.details?.outcome ?? "Enable ChatGPT in Settings."
         return
       }
@@ -911,10 +983,10 @@ private struct Entry: View {
       Clipboard.copy(loadCleanup()?.original ?? row.text)
       copied = true
     }
-    Button("Edit transcript", action: edit).disabled(processing || editing)
+    Button(row.isSelection ? "Edit text" : "Edit transcript", action: edit).disabled(processing || editing)
     Button("Reprocess original with ChatGPT…", action: retry)
-      .disabled(processing || editing || !app.chatGPT.enabled)
-    Button("Transcript details…", action: openDetails)
+      .disabled(processing || editing || !(row.isSelection ? app.chatGPT.selectionEnabled : app.chatGPT.enabled))
+    Button(row.isSelection ? "Text edit details…" : "Transcript details…", action: openDetails)
     Divider()
     Button("Delete…", role: .destructive) { ask = true }
   }
@@ -923,8 +995,8 @@ private struct Entry: View {
     HStack(spacing: 2) {
       if copied {
         Text("Copied").font(Studio.meta).transition(.opacity)
-      } else if hovered {
-        Text(String(format: "%d:%02d", row.duration / 60, row.duration % 60))
+      } else if hovered, let duration = row.duration {
+        Text(String(format: "%d:%02d", duration / 60, duration % 60))
           .monospacedDigit().font(Studio.meta)
       }
       Button {
@@ -965,6 +1037,7 @@ private struct Entry: View {
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 10) {
           Text(row.app).font(Studio.label).lineLimit(1)
+          if row.isSelection { Text("Text edit").font(Studio.key).foregroundStyle(.secondary) }
           Text(row.date, format: .dateTime.hour().minute()).font(Studio.meta).foregroundStyle(
             .secondary)
           Spacer(minLength: 0)
@@ -1003,10 +1076,10 @@ private struct Entry: View {
       .contentShape(Rectangle())
       .onHover { hovered = $0 }
       .onAppear { icon = AppIcons.icon(row.app) }
-      .help("\(row.duration) seconds")
+      .help(row.duration.map { "\($0) seconds" } ?? "Text edit")
       .contextMenu { commands }
       .sheet(isPresented: $showDetails) { TranscriptDetails(row: row, cleanup: cleanup) }
-      .alert("Delete this transcript?", isPresented: $ask) {
+      .alert(row.isSelection ? "Delete this text edit?" : "Delete this transcript?", isPresented: $ask) {
         Button("Delete", role: .destructive, action: remove)
         Button("Cancel", role: .cancel) {}
       }
